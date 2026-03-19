@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- TODO: Download from Firebase Console and replace this placeholder -->
+<!-- TODO: Add to Xcode project (do not commit real keys to git) -->
+<plist version="1.0">
+<dict>
+	<key>PLACEHOLDER</key>
+	<string>Replace with GoogleService-Info.plist from Firebase Console</string>
+</dict>
+</plist>

@@ -1,0 +1,724 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		5F7480B22F6BBB2000C7BF34 /* TransitWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5F7480B32F6BBB2000C7BF34 /* TransitWidget.appex */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		5F747FEF2F6BBB1600C7BF34 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5F747FD92F6BBB1400C7BF34 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5F747FE02F6BBB1400C7BF34;
+			remoteInfo = Soundly;
+		};
+		5F747FF92F6BBB1600C7BF34 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5F747FD92F6BBB1400C7BF34 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5F747FE02F6BBB1400C7BF34;
+			remoteInfo = Soundly;
+		};
+		5F7480B12F6BBB2000C7BF34 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5F747FD92F6BBB1400C7BF34 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5F7480B02F6BBB2000C7BF34;
+			remoteInfo = TransitWidget;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		5F7480B52F6BBB2000C7BF34 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				5F7480B22F6BBB2000C7BF34 /* TransitWidget.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		5F747FE12F6BBB1400C7BF34 /* Soundly.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Soundly.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		5F747FEE2F6BBB1600C7BF34 /* SoundlyTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SoundlyTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		5F747FF82F6BBB1600C7BF34 /* SoundlyUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SoundlyUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		5F7480B32F6BBB2000C7BF34 /* TransitWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = TransitWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		5F747FE32F6BBB1400C7BF34 /* App */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = App;
+			sourceTree = "<group>";
+		};
+		5F747FF12F6BBB1600C7BF34 /* SoundlyTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = SoundlyTests;
+			sourceTree = "<group>";
+		};
+		5F747FFB2F6BBB1600C7BF34 /* SoundlyUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = SoundlyUITests;
+			sourceTree = "<group>";
+		};
+		5F7480B42F6BBB2000C7BF34 /* TransitWidget */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = TransitWidget;
+			sourceTree = "<group>";
+		};
+		5F7480BD2F6BBB2000C7BF34 /* Soundly/Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Soundly/Shared;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		5F747FDE2F6BBB1400C7BF34 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F747FEB2F6BBB1600C7BF34 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F747FF52F6BBB1600C7BF34 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F7480B92F6BBB2000C7BF34 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		5F747FD82F6BBB1400C7BF34 = {
+			isa = PBXGroup;
+			children = (
+				5F747FE32F6BBB1400C7BF34 /* App */,
+				5F7480B42F6BBB2000C7BF34 /* TransitWidget */,
+				5F747FF12F6BBB1600C7BF34 /* SoundlyTests */,
+				5F747FFB2F6BBB1600C7BF34 /* SoundlyUITests */,
+				5F747FE22F6BBB1400C7BF34 /* Products */,
+				5F74813E2F6BC38700C7BF34 /* Recovered References */,
+			);
+			sourceTree = "<group>";
+		};
+		5F747FE22F6BBB1400C7BF34 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				5F747FE12F6BBB1400C7BF34 /* Soundly.app */,
+				5F7480B32F6BBB2000C7BF34 /* TransitWidget.appex */,
+				5F747FEE2F6BBB1600C7BF34 /* SoundlyTests.xctest */,
+				5F747FF82F6BBB1600C7BF34 /* SoundlyUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		5F74813E2F6BC38700C7BF34 /* Recovered References */ = {
+			isa = PBXGroup;
+			children = (
+				5F7480BD2F6BBB2000C7BF34 /* Soundly/Shared */,
+			);
+			name = "Recovered References";
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		5F747FE02F6BBB1400C7BF34 /* Soundly */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5F7480022F6BBB1600C7BF34 /* Build configuration list for PBXNativeTarget "Soundly" */;
+			buildPhases = (
+				5F747FDD2F6BBB1400C7BF34 /* Sources */,
+				5F747FDE2F6BBB1400C7BF34 /* Frameworks */,
+				5F747FDF2F6BBB1400C7BF34 /* Resources */,
+				5F7480B52F6BBB2000C7BF34 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				5F7480B62F6BBB2000C7BF34 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				5F747FE32F6BBB1400C7BF34 /* App */,
+			);
+			name = Soundly;
+			packageProductDependencies = (
+			);
+			productName = Soundly;
+			productReference = 5F747FE12F6BBB1400C7BF34 /* Soundly.app */;
+			productType = "com.apple.product-type.application";
+		};
+		5F747FED2F6BBB1600C7BF34 /* SoundlyTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5F7480052F6BBB1600C7BF34 /* Build configuration list for PBXNativeTarget "SoundlyTests" */;
+			buildPhases = (
+				5F747FEA2F6BBB1600C7BF34 /* Sources */,
+				5F747FEB2F6BBB1600C7BF34 /* Frameworks */,
+				5F747FEC2F6BBB1600C7BF34 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				5F747FF02F6BBB1600C7BF34 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				5F747FF12F6BBB1600C7BF34 /* SoundlyTests */,
+			);
+			name = SoundlyTests;
+			packageProductDependencies = (
+			);
+			productName = SoundlyTests;
+			productReference = 5F747FEE2F6BBB1600C7BF34 /* SoundlyTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		5F747FF72F6BBB1600C7BF34 /* SoundlyUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5F7480082F6BBB1600C7BF34 /* Build configuration list for PBXNativeTarget "SoundlyUITests" */;
+			buildPhases = (
+				5F747FF42F6BBB1600C7BF34 /* Sources */,
+				5F747FF52F6BBB1600C7BF34 /* Frameworks */,
+				5F747FF62F6BBB1600C7BF34 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				5F747FFA2F6BBB1600C7BF34 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				5F747FFB2F6BBB1600C7BF34 /* SoundlyUITests */,
+			);
+			name = SoundlyUITests;
+			packageProductDependencies = (
+			);
+			productName = SoundlyUITests;
+			productReference = 5F747FF82F6BBB1600C7BF34 /* SoundlyUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		5F7480B02F6BBB2000C7BF34 /* TransitWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5F7480B72F6BBB2000C7BF34 /* Build configuration list for PBXNativeTarget "TransitWidget" */;
+			buildPhases = (
+				5F7480B82F6BBB2000C7BF34 /* Sources */,
+				5F7480B92F6BBB2000C7BF34 /* Frameworks */,
+				5F7480BA2F6BBB2000C7BF34 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				5F7480B42F6BBB2000C7BF34 /* TransitWidget */,
+				5F7480BD2F6BBB2000C7BF34 /* Soundly/Shared */,
+			);
+			name = TransitWidget;
+			packageProductDependencies = (
+			);
+			productName = TransitWidget;
+			productReference = 5F7480B32F6BBB2000C7BF34 /* TransitWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		5F747FD92F6BBB1400C7BF34 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2630;
+				LastUpgradeCheck = 2630;
+				TargetAttributes = {
+					5F747FE02F6BBB1400C7BF34 = {
+						CreatedOnToolsVersion = 26.3;
+					};
+					5F747FED2F6BBB1600C7BF34 = {
+						CreatedOnToolsVersion = 26.3;
+						TestTargetID = 5F747FE02F6BBB1400C7BF34;
+					};
+					5F747FF72F6BBB1600C7BF34 = {
+						CreatedOnToolsVersion = 26.3;
+						TestTargetID = 5F747FE02F6BBB1400C7BF34;
+					};
+					5F7480B02F6BBB2000C7BF34 = {
+						CreatedOnToolsVersion = 26.3;
+					};
+				};
+			};
+			buildConfigurationList = 5F747FDC2F6BBB1400C7BF34 /* Build configuration list for PBXProject "Soundly" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 5F747FD82F6BBB1400C7BF34;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 5F747FE22F6BBB1400C7BF34 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				5F747FE02F6BBB1400C7BF34 /* Soundly */,
+				5F7480B02F6BBB2000C7BF34 /* TransitWidget */,
+				5F747FED2F6BBB1600C7BF34 /* SoundlyTests */,
+				5F747FF72F6BBB1600C7BF34 /* SoundlyUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		5F747FDF2F6BBB1400C7BF34 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F747FEC2F6BBB1600C7BF34 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F747FF62F6BBB1600C7BF34 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F7480BA2F6BBB2000C7BF34 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		5F747FDD2F6BBB1400C7BF34 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F747FEA2F6BBB1600C7BF34 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F747FF42F6BBB1600C7BF34 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F7480B82F6BBB2000C7BF34 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		5F747FF02F6BBB1600C7BF34 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5F747FE02F6BBB1400C7BF34 /* Soundly */;
+			targetProxy = 5F747FEF2F6BBB1600C7BF34 /* PBXContainerItemProxy */;
+		};
+		5F747FFA2F6BBB1600C7BF34 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5F747FE02F6BBB1400C7BF34 /* Soundly */;
+			targetProxy = 5F747FF92F6BBB1600C7BF34 /* PBXContainerItemProxy */;
+		};
+		5F7480B62F6BBB2000C7BF34 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5F7480B02F6BBB2000C7BF34 /* TransitWidget */;
+			targetProxy = 5F7480B12F6BBB2000C7BF34 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		5F7480002F6BBB1600C7BF34 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		5F7480012F6BBB1600C7BF34 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		5F7480032F6BBB1600C7BF34 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.macurry.Soundly;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		5F7480042F6BBB1600C7BF34 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.macurry.Soundly;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		5F7480062F6BBB1600C7BF34 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.macurry.SoundlyTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Soundly.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Soundly";
+			};
+			name = Debug;
+		};
+		5F7480072F6BBB1600C7BF34 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.macurry.SoundlyTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Soundly.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Soundly";
+			};
+			name = Release;
+		};
+		5F7480092F6BBB1600C7BF34 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.macurry.SoundlyUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Soundly;
+			};
+			name = Debug;
+		};
+		5F74800A2F6BBB1600C7BF34 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.macurry.SoundlyUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Soundly;
+			};
+			name = Release;
+		};
+		5F7480BB2F6BBB2000C7BF34 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Transit;
+				INFOPLIST_KEY_NSExtension_NSExtensionPointIdentifier = "com.apple.widgetkit-extension";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.macurry.Soundly.TransitWidget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		5F7480BC2F6BBB2000C7BF34 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Transit;
+				INFOPLIST_KEY_NSExtension_NSExtensionPointIdentifier = "com.apple.widgetkit-extension";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.macurry.Soundly.TransitWidget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		5F747FDC2F6BBB1400C7BF34 /* Build configuration list for PBXProject "Soundly" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5F7480002F6BBB1600C7BF34 /* Debug */,
+				5F7480012F6BBB1600C7BF34 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5F7480022F6BBB1600C7BF34 /* Build configuration list for PBXNativeTarget "Soundly" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5F7480032F6BBB1600C7BF34 /* Debug */,
+				5F7480042F6BBB1600C7BF34 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5F7480052F6BBB1600C7BF34 /* Build configuration list for PBXNativeTarget "SoundlyTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5F7480062F6BBB1600C7BF34 /* Debug */,
+				5F7480072F6BBB1600C7BF34 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5F7480082F6BBB1600C7BF34 /* Build configuration list for PBXNativeTarget "SoundlyUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5F7480092F6BBB1600C7BF34 /* Debug */,
+				5F74800A2F6BBB1600C7BF34 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5F7480B72F6BBB2000C7BF34 /* Build configuration list for PBXNativeTarget "TransitWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5F7480BB2F6BBB2000C7BF34 /* Debug */,
+				5F7480BC2F6BBB2000C7BF34 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 5F747FD92F6BBB1400C7BF34 /* Project object */;
+}
