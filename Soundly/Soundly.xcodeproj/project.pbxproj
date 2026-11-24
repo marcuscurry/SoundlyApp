@@ -8,6 +8,8 @@
 
 /* Begin PBXBuildFile section */
 		5F7480B22F6BBB2000C7BF34 /* TransitWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5F7480B32F6BBB2000C7BF34 /* TransitWidget.appex */; };
+		5FAA3E9930B528E7004E9B9A /* FirebaseAnalytics in Frameworks */ = {isa = PBXBuildFile; productRef = 5FAA3E9830B528E7004E9B9A /* FirebaseAnalytics */; };
+		5FAA3E9B30B528E7004E9B9A /* FirebaseCrashlytics in Frameworks */ = {isa = PBXBuildFile; productRef = 5FAA3E9A30B528E7004E9B9A /* FirebaseCrashlytics */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -76,9 +78,9 @@
 			path = TransitWidget;
 			sourceTree = "<group>";
 		};
-		5F7480BD2F6BBB2000C7BF34 /* Soundly/Shared */ = {
+		5F7480BD2F6BBB2000C7BF34 /* App/Shared */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			path = Soundly/Shared;
+			path = App/Shared;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -88,6 +90,8 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				5FAA3E9930B528E7004E9B9A /* FirebaseAnalytics in Frameworks */,
+				5FAA3E9B30B528E7004E9B9A /* FirebaseCrashlytics in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -141,7 +145,7 @@
 		5F74813E2F6BC38700C7BF34 /* Recovered References */ = {
 			isa = PBXGroup;
 			children = (
-				5F7480BD2F6BBB2000C7BF34 /* Soundly/Shared */,
+				5F7480BD2F6BBB2000C7BF34 /* App/Shared */,
 			);
 			name = "Recovered References";
 			sourceTree = "<group>";
@@ -157,6 +161,7 @@
 				5F747FDE2F6BBB1400C7BF34 /* Frameworks */,
 				5F747FDF2F6BBB1400C7BF34 /* Resources */,
 				5F7480B52F6BBB2000C7BF34 /* Embed Foundation Extensions */,
+				5FAA3EF730B53158004E9B9A /* Upload Crashlytics dSYMs */,
 			);
 			buildRules = (
 			);
@@ -168,6 +173,8 @@
 			);
 			name = Soundly;
 			packageProductDependencies = (
+				5FAA3E9830B528E7004E9B9A /* FirebaseAnalytics */,
+				5FAA3E9A30B528E7004E9B9A /* FirebaseCrashlytics */,
 			);
 			productName = Soundly;
 			productReference = 5F747FE12F6BBB1400C7BF34 /* Soundly.app */;
@@ -233,7 +240,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				5F7480B42F6BBB2000C7BF34 /* TransitWidget */,
-				5F7480BD2F6BBB2000C7BF34 /* Soundly/Shared */,
+				5F7480BD2F6BBB2000C7BF34 /* App/Shared */,
 			);
 			name = TransitWidget;
 			packageProductDependencies = (
@@ -249,8 +256,8 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
-				LastSwiftUpdateCheck = 2630;
-				LastUpgradeCheck = 2630;
+				LastSwiftUpdateCheck = 2720;
+				LastUpgradeCheck = 2720;
 				TargetAttributes = {
 					5F747FE02F6BBB1400C7BF34 = {
 						CreatedOnToolsVersion = 26.3;
@@ -277,6 +284,9 @@
 			);
 			mainGroup = 5F747FD82F6BBB1400C7BF34;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				5FAA3E9730B528E7004E9B9A /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 5F747FE22F6BBB1400C7BF34 /* Products */;
 			projectDirPath = "";
@@ -320,6 +330,33 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		5FAA3EF730B53158004E9B9A /* Upload Crashlytics dSYMs */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}",
+				"${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Resources/DWARF/${PRODUCT_NAME}",
+				"${BUILT_PRODUCTS_DIR}/${INFOPLIST_PATH}",
+				"${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/GoogleService-Info.plist",
+				"${PROJECT_DIR}/App/GoogleService-Info.plist",
+			);
+			name = "Upload Crashlytics dSYMs";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/crashlytics-dsym-upload.stamp",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "if [ \"${CONFIGURATION}\" != \"Debug\" ]; then\n  \"${BUILD_DIR%/Build/*}/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/run\"\nfi\ntouch \"${DERIVED_FILE_DIR}/crashlytics-dsym-upload.stamp\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		5F747FDD2F6BBB1400C7BF34 /* Sources */ = {
@@ -423,7 +460,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
@@ -480,7 +517,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
@@ -495,10 +532,15 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = App/Soundly.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = Y529W2G5HB;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Soundly-Info.plist";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Soundly uses your location to show the closest 1 Line station and the next trains in each direction.";
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -509,7 +551,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.macurry.Soundly;
+				PRODUCT_BUNDLE_IDENTIFIER = net.rozar.soundly;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -526,10 +568,15 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = App/Soundly.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = Y529W2G5HB;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Soundly-Info.plist";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Soundly uses your location to show the closest 1 Line station and the next trains in each direction.";
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -540,7 +587,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.macurry.Soundly;
+				PRODUCT_BUNDLE_IDENTIFIER = net.rozar.soundly;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -559,9 +606,9 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.macurry.SoundlyTests;
+				PRODUCT_BUNDLE_IDENTIFIER = net.rozar.soundlyTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -580,9 +627,9 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.macurry.SoundlyTests;
+				PRODUCT_BUNDLE_IDENTIFIER = net.rozar.soundlyTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -601,7 +648,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.macurry.SoundlyUITests;
+				PRODUCT_BUNDLE_IDENTIFIER = net.rozar.soundlyUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -620,7 +667,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.macurry.SoundlyUITests;
+				PRODUCT_BUNDLE_IDENTIFIER = net.rozar.soundlyUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -635,14 +682,15 @@
 		5F7480BB2F6BBB2000C7BF34 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = TransitWidget/TransitWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = Transit;
-				INFOPLIST_KEY_NSExtension_NSExtensionPointIdentifier = "com.apple.widgetkit-extension";
-				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				DEVELOPMENT_TEAM = Y529W2G5HB;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "TransitWidget-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.macurry.Soundly.TransitWidget;
+				PRODUCT_BUNDLE_IDENTIFIER = net.rozar.soundly.TransitWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -654,14 +702,15 @@
 		5F7480BC2F6BBB2000C7BF34 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = TransitWidget/TransitWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = Transit;
-				INFOPLIST_KEY_NSExtension_NSExtensionPointIdentifier = "com.apple.widgetkit-extension";
-				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				DEVELOPMENT_TEAM = Y529W2G5HB;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "TransitWidget-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.macurry.Soundly.TransitWidget;
+				PRODUCT_BUNDLE_IDENTIFIER = net.rozar.soundly.TransitWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -719,6 +768,30 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		5FAA3E9730B528E7004E9B9A /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/firebase/firebase-ios-sdk";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 13.2.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		5FAA3E9830B528E7004E9B9A /* FirebaseAnalytics */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5FAA3E9730B528E7004E9B9A /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseAnalytics;
+		};
+		5FAA3E9A30B528E7004E9B9A /* FirebaseCrashlytics */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5FAA3E9730B528E7004E9B9A /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseCrashlytics;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 5F747FD92F6BBB1400C7BF34 /* Project object */;
 }

@@ -1,0 +1,90 @@
+{
+  "fill" : {
+    "automatic-gradient" : "extended-gray:0.75000,1.00000"
+  },
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "hidden" : true,
+          "image-name" : "01-background.svg",
+          "name" : "01-background"
+        },
+        {
+          "hidden" : false,
+          "image-name" : "04-bottom-circle.svg",
+          "name" : "04-bottom-circle",
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              0,
+              -498.9921875
+            ]
+          }
+        },
+        {
+          "hidden" : false,
+          "image-name" : "04-bottom-circle.svg",
+          "name" : "04-bottom-circle",
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              0,
+              -69.703125
+            ]
+          }
+        },
+        {
+          "hidden" : true,
+          "image-name" : "05-track-rails.svg",
+          "name" : "05-track-rails",
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              -316.0546875,
+              1
+            ]
+          }
+        },
+        {
+          "hidden" : true,
+          "image-name" : "06-track-ties.svg",
+          "name" : "06-track-ties",
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              5,
+              33.296875
+            ]
+          }
+        },
+        {
+          "hidden" : false,
+          "image-name" : "04-bottom-circle.svg",
+          "name" : "04-bottom-circle",
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              0,
+              -284
+            ]
+          }
+        }
+      ],
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.5
+      },
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.5
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "circles" : [
+      "watchOS"
+    ],
+    "squares" : "shared"
+  }
+}
