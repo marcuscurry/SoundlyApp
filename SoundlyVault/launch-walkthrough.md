@@ -2,7 +2,7 @@
 
 > Started: 2026-11-23
 > Firebase prod project: `soundly-prod-515523` (Blaze plan; free-trial credit carries over; no organization yet)
-> Combines [[soundly-roadmap]] (product phases) and [[production-readiness-breakdown]] (release pipeline) into a single ordered checklist.
+> Combines [[soundly-roadmap]] (product phases) and [[production-readiness-breakdown]] (release pipeline) into a single ordered checklist. Architecture deep dive: [[soundly-architecture-analysis]].
 
 Work top to bottom. Each stage ends with a **Done when** check — don't start the next stage until it passes.
 
@@ -59,11 +59,11 @@ firebase deploy --only functions
 ```
 - The first deploy turns on Cloud Functions, Cloud Build, Artifact Registry, Cloud Scheduler, Secret Manager and Cloud Run. This takes a few minutes.
 - If asked for an **Artifact Registry cleanup policy**, accept the default.
-- Copy the `get_arrivals` URL it prints, e.g. `https://us-central1-soundly-prod-515523.cloudfunctions.net/get_arrivals`.
+- Copy the `get_arrivals` URL it prints, e.g. `https://us-west1-soundly-prod-515523.cloudfunctions.net/get_arrivals`.
 
 ### 1e. Verify
 - [x] Proxy works:
-  `curl "https://us-central1-soundly-prod-515523.cloudfunctions.net/get_arrivals?stopId=40_990003"` returns JSON arrivals (Cloud Run URL: `https://get-arrivals-ohx26b52ua-uc.a.run.app`)
+  `curl "https://us-west1-soundly-prod-515523.cloudfunctions.net/get_arrivals?stopId=40_990003"` returns JSON arrivals (deployed in `us-west1` Oregon)
 - [x] Collector runs: `firebase functions:log --only collect-arrivals` shows `collect_arrivals success rows=…` once a minute (note the hyphen — 2nd-gen Cloud Run services convert underscores to hyphens)
 - [x] Data lands: in the BigQuery console, run
   ```sql

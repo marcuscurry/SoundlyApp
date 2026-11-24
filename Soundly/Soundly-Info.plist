@@ -2,7 +2,20 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>GoogleSignIn</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.670734095126-fe1vppnmi90v01icnmltlluejb9v8853</string>
+			</array>
+		</dict>
+	</array>
 	<key>TRANSIT_PROXY_BASE_URL</key>
-	<string>https://get-arrivals-ohx26b52ua-uc.a.run.app</string>
+	<string>https://us-west1-soundly-prod-515523.cloudfunctions.net/get_arrivals</string>
 </dict>
 </plist>

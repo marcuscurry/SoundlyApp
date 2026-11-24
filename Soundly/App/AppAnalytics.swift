@@ -40,6 +40,12 @@ enum AppAnalytics {
         ])
     }
 
+    static func logAuthEvent(_ action: String) {
+        log("auth_event", parameters: [
+            "action": action,
+        ])
+    }
+
     private static func log(_ name: String, parameters: [String: Any]) {
         #if canImport(FirebaseAnalytics)
         Analytics.logEvent(name, parameters: parameters)

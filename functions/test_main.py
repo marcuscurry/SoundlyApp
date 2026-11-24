@@ -17,9 +17,13 @@ fake_scheduler_fn = types.SimpleNamespace(
     on_schedule=lambda **kwargs: (lambda function: function),
     Timezone=lambda name: name,
 )
+fake_options = types.SimpleNamespace(
+    set_global_options=lambda **kwargs: None,
+    SupportedRegion=types.SimpleNamespace(US_WEST1="us-west1"),
+)
 sys.modules.setdefault(
     "firebase_functions",
-    types.SimpleNamespace(https_fn=fake_https_fn, scheduler_fn=fake_scheduler_fn),
+    types.SimpleNamespace(https_fn=fake_https_fn, options=fake_options, scheduler_fn=fake_scheduler_fn),
 )
 sys.modules.setdefault("firebase_functions.params", types.SimpleNamespace(SecretParam=lambda name: name))
 

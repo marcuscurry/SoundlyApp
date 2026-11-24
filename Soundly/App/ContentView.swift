@@ -19,6 +19,9 @@ private let demoPreviewCacheTTL: TimeInterval = 45
 // This root view does not draw much UI itself. Instead, it owns shared app state
 // and passes the pieces each tab needs into smaller tab-specific views.
 struct ContentView: View {
+    @Environment(AuthManager.self) private var authManager
+    @Environment(UserProfileSyncService.self) private var profileSync
+
     // `@AppStorage` connects a Swift property to UserDefaults.
     // When the value changes here, SwiftUI writes it to storage automatically.
     // `SharedStore.defaults` points at the app group so the widget can read the same settings.
@@ -30,6 +33,11 @@ struct ContentView: View {
     @AppStorage(SharedStore.selectedTransitMethodKey, store: SharedStore.defaults) private var selectedTransitMethodRawValue = TransitMethod.line1.rawValue
     @AppStorage(SharedStore.savedRoutesKey, store: SharedStore.defaults) private var savedRoutesRawValue = "[]"
     @AppStorage(SharedStore.appThemeKey, store: SharedStore.defaults) private var appThemeRawValue = AppTheme.system.rawValue
+    @AppStorage(SharedStore.hapticsEnabledKey, store: SharedStore.defaults) private var hapticsEnabled = true
+    @AppStorage(SharedStore.distanceUnitKey, store: SharedStore.defaults) private var distanceUnit = "miles"
+    @AppStorage(SharedStore.autoRefreshIntervalKey, store: SharedStore.defaults) private var autoRefreshInterval = 30
+    @AppStorage(SharedStore.liveActivityDismissDelayKey, store: SharedStore.defaults) private var liveActivityDismissDelay = 120
+    @AppStorage(SharedStore.profileAvatarBase64Key, store: SharedStore.defaults) private var profileAvatarBase64 = ""
 
     // `@StateObject` is used when this view creates and owns a reference-type object.
     // SwiftUI keeps the same UserLocationStore alive while ContentView redraws.
@@ -132,26 +140,6 @@ struct ContentView: View {
         // ContentView coordinates app state; each tab owns its own layout in a separate file.
         // `selection` binds the selected tab to `selectedTab`, so code can change tabs too.
         TabView(selection: $selectedTab) {
-            SavedRoutesTabView(
-                // These values flow down into the tab as read-only inputs.
-                savedRoutes: savedRoutes,
-                savedRouteEstimates: savedRouteEstimates,
-                savedRouteErrors: savedRouteErrors,
-                isLoadingSavedRouteEstimates: isLoadingSavedRouteEstimates,
-
-                // These closures flow down into the tab as actions.
-                // The child view calls them, and ContentView performs the actual state/storage work.
-                onSave: saveRoute,
-                onDelete: deleteSavedRoutes,
-                onRefresh: {
-                    await loadSavedRouteEstimates(showLoading: true)
-                }
-            )
-            .tabItem {
-                Label("Saved Routes", systemImage: "bookmark")
-            }
-            .tag(AppTab.favorites)
-
             HomeTabView(
                 // Home needs selected-station state plus the live arrivals and nearby preview.
                 selectedArrivalStopIDs: selectedArrivalStopIDs,
@@ -202,19 +190,21 @@ struct ContentView: View {
             }
             .tag(AppTab.transit)
 
-            SettingsTabView(
-                // Settings gets a binding so its Picker can edit the stored default transit method.
-                selectedTransitMethodRawValue: $selectedTransitMethodRawValue,
-                selectedArrivalStopIDs: selectedArrivalStopIDs,
-                selectedStationPair: selectedStationPair,
-                selectedStationDisplayName: selectedStationDisplayName,
-                selectedStopID: selectedStopID
+            SavedRoutesTabView(
+                savedRoutes: savedRoutes,
+                savedRouteEstimates: savedRouteEstimates,
+                savedRouteErrors: savedRouteErrors,
+                isLoadingSavedRouteEstimates: isLoadingSavedRouteEstimates,
+                onSave: saveRoute,
+                onDeleteRoute: deleteSavedRoute(id:),
+                onRefresh: {
+                    await loadSavedRouteEstimates(showLoading: true)
+                }
             )
-            .id(selectedStationDisplayName) // Force refresh when station changes
             .tabItem {
-                Label("Settings", systemImage: "gearshape")
+                Label("Saved Routes", systemImage: "bookmark")
             }
-            .tag(AppTab.settings)
+            .tag(AppTab.favorites)
         }
         .preferredColorScheme(AppTheme(rawValue: appThemeRawValue)?.colorScheme)
         .onAppear {
@@ -227,10 +217,40 @@ struct ContentView: View {
             // Whenever the stored method changes, validate it again.
             ensureProductionTransitMethod()
         }
+        .onChange(of: savedRoutesRawValue) {
+            // Keep in-memory routes in sync when Cloud Firestore updates savedRoutesRawValue.
+            let decoded = SavedRoute.decodeList(from: savedRoutesRawValue)
+            if decoded != savedRoutes {
+                savedRoutes = decoded
+            }
+        }
+        .task(id: cloudPreferencesFingerprint) {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled, let user = authManager.currentUser else { return }
+            await profileSync.pushCurrentPreferences(for: user)
+        }
         .task(id: savedRoutesReloadKey) {
             // `.task(id:)` reruns when the ID changes. Here, saved route edits restart live estimates.
             await refreshSavedRouteEstimatesWhileVisible()
         }
+    }
+
+    private var cloudPreferencesFingerprint: String {
+        [
+            selectedStationID,
+            selectedStopID,
+            selectedStopName,
+            selectedNorthboundStopID,
+            selectedSouthboundStopID,
+            selectedTransitMethodRawValue,
+            appThemeRawValue,
+            distanceUnit,
+            String(hapticsEnabled),
+            String(autoRefreshInterval),
+            String(liveActivityDismissDelay),
+            savedRoutesRawValue,
+            String(profileAvatarBase64.hashValue),
+        ].joined(separator: "§")
     }
 
     private func refreshSavedRouteEstimatesWhileVisible() async {
@@ -657,10 +677,10 @@ struct ContentView: View {
         persistSavedRoutes()
     }
 
-    /// Removes routes from the list using the offsets provided by SwiftUI's swipe-to-delete.
-    private func deleteSavedRoutes(at offsets: IndexSet) {
+    /// Removes a route by its stable ID.
+    private func deleteSavedRoute(id: String) {
         HapticFeedback.playImpact(style: .light)
-        savedRoutes.remove(atOffsets: offsets)
+        savedRoutes.removeAll { $0.id == id }
         persistSavedRoutes()
     }
 
@@ -698,13 +718,14 @@ private struct CachedArrivalsData: Codable {
 }
 
 private enum AppTab {
-    case favorites
     case transit
-    case settings
+    case favorites
 }
 
 struct ContentView_Previews: PreviewProvider {
     static var previews: some View {
         ContentView()
+            .environment(AuthManager())
+            .environment(UserProfileSyncService())
     }
 }

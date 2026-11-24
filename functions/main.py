@@ -1,8 +1,11 @@
 import os
 import time
 import requests
-from firebase_functions import https_fn, scheduler_fn
+from firebase_functions import https_fn, options, scheduler_fn
 from firebase_functions.params import SecretParam
+
+# Run all functions in Oregon (us-west1), close to Puget Sound riders and OneBusAway.
+options.set_global_options(region=options.SupportedRegion.US_WEST1)
 
 # Stored in Secret Manager (`firebase functions:secrets:set OBA_API_KEY`) and
 # exposed to bound functions as the OBA_API_KEY environment variable.

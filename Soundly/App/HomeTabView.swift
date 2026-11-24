@@ -50,18 +50,47 @@ struct HomeTabView: View {
     @State private var trackedArrivalID: String?
     @AppStorage(SharedStore.autoRefreshIntervalKey, store: SharedStore.defaults) private var autoRefreshInterval = 30
     @State private var isAlertsExpanded = false
+    @State private var isProfilePillExpanded = false
+    @State private var headerDestination: HomeHeaderDestination?
 
     var body: some View {
         NavigationStack {
-            Group {
-                // The selectedArrivalStopIDs array is empty until the user chooses a station.
-                if selectedArrivalStopIDs.isEmpty {
-                    landingPage
-                } else {
-                    arrivalsList
+            VStack(spacing: 0) {
+                homeTopHeader
+
+                Group {
+                    // The selectedArrivalStopIDs array is empty until the user chooses a station.
+                    if selectedArrivalStopIDs.isEmpty {
+                        landingPage
+                    } else {
+                        arrivalsList
+                    }
+                }
+                .simultaneousGesture(
+                    TapGesture().onEnded {
+                        if isProfilePillExpanded {
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
+                                isProfilePillExpanded = false
+                            }
+                        }
+                    }
+                )
+            }
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(item: $headerDestination) { destination in
+                switch destination {
+                case .account:
+                    AccountView()
+                case .settings:
+                    SettingsTabView(
+                        selectedTransitMethodRawValue: $selectedTransitMethodRawValue,
+                        selectedArrivalStopIDs: selectedArrivalStopIDs,
+                        selectedStationPair: selectedStationPair,
+                        selectedStationDisplayName: selectedStationDisplayName,
+                        selectedStopID: selectedStopID
+                    )
                 }
             }
-            .navigationTitle("Soundly")
             .task(id: reloadKey) {
                 // The key changes when the selected station or transit method changes.
                 // That causes SwiftUI to cancel any old refresh loop and start a fresh one.
@@ -79,14 +108,32 @@ struct HomeTabView: View {
                 guard shouldRunDemoShowcase else { return }
                 await rotateDemoShowcaseWhileVisible()
             }
-            .toolbar {
-                if !selectedArrivalStopIDs.isEmpty {
-                    NavigationLink("Change") {
-                        StationPickerView()
-                    }
-                }
+        }
+    }
+
+    private var homeTopHeader: some View {
+        HStack(alignment: .center, spacing: 12) {
+            if !isProfilePillExpanded {
+                Text("Soundly")
+                    .font(.largeTitle.bold())
+                    .transition(.opacity)
+            } else {
+                Text("Soundly")
+                    .font(.title2.bold())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+
+            Spacer(minLength: 8)
+
+            ExpandingProfilePillMenu(isExpanded: $isProfilePillExpanded) { destination in
+                headerDestination = destination
             }
         }
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
     }
 
     private func refreshArrivalsWhileVisible() async {
@@ -159,9 +206,13 @@ struct HomeTabView: View {
                         StationPickerView()
                     } label: {
                         Label("Choose a station", systemImage: "mappin.and.ellipse")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                            .liquidGlassCapsule(tint: .accentColor, interactive: true)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.plain)
 
                     Text("Choose a 1 Line or 2 Line station to save it for the app and widget.")
                         .font(.footnote)
@@ -727,39 +778,18 @@ private struct LandingFeatureCard: View {
 private struct TransitMethodFilterBar: View {
     @Binding var selectedTransitMethodRawValue: String
 
-    private let filters: [(title: String, method: TransitMethod)] = [
-        ("All", .allRail),
-        ("1 Line", .line1),
-        ("2 Line", .line2),
+    private let items: [SlidingLiquidGlassPicker<String>.Item] = [
+        .init(title: "All", value: TransitMethod.allRail.rawValue),
+        .init(title: "1 Line", value: TransitMethod.line1.rawValue, tint: Color(red: 0.18, green: 0.62, blue: 0.16).opacity(0.28)),
+        .init(title: "2 Line", value: TransitMethod.line2.rawValue, tint: Color(red: 0.0, green: 0.56, blue: 0.84).opacity(0.28)),
     ]
 
     var body: some View {
-        HStack(spacing: 18) {
-            Spacer()
-            ForEach(filters, id: \.method) { filter in
-                Button {
-                    selectedTransitMethodRawValue = filter.method.rawValue
-                } label: {
-                    Text(filter.title)
-                        .font(.headline.weight(isSelected(filter.method) ? .semibold : .regular))
-                        .foregroundStyle(isSelected(filter.method) ? .primary : .secondary)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 12)
-                        .background {
-                            if isSelected(filter.method) {
-                                Capsule()
-                                    .fill(Color(.secondarySystemBackground))
-                            }
-                        }
-                }
-                .buttonStyle(.plain)
-            }
-            Spacer()
-        }
-    }
-
-    private func isSelected(_ method: TransitMethod) -> Bool {
-        selectedTransitMethodRawValue == method.rawValue
+        SlidingLiquidGlassPicker(
+            items: items,
+            selection: $selectedTransitMethodRawValue,
+            height: 38
+        )
     }
 }
 

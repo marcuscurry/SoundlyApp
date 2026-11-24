@@ -26,6 +26,6 @@
 		<string>com.apple.widgetkit-extension</string>
 	</dict>
 	<key>TRANSIT_PROXY_BASE_URL</key>
-	<string>https://get-arrivals-ohx26b52ua-uc.a.run.app</string>
+	<string>https://us-west1-soundly-prod-515523.cloudfunctions.net/get_arrivals</string>
 </dict>
 </plist>

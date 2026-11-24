@@ -8,6 +8,7 @@
 import XCTest
 @testable import Soundly
 import CoreLocation
+import UIKit
 
 final class SoundlyTests: XCTestCase {
     func testArrivalUsesPredictedTimeWhenAvailable() throws {
@@ -488,6 +489,131 @@ final class SoundlyTests: XCTestCase {
         XCTAssertEqual(showcase.count, 6)
         XCTAssertTrue(showcase.contains { $0.isOnLine1 && !$0.isOnLine2 })
         XCTAssertTrue(showcase.contains { $0.isOnLine2 && !$0.isOnLine1 })
+    }
+
+    // MARK: - Auth & Cloud Profile Sync Tests
+
+    func testAuthInputValidatorNormalizesAndValidatesEmail() throws {
+        XCTAssertEqual(AuthInputValidator.normalizeEmail("  Marcus.Curry@Example.COM \n"), "marcus.curry@example.com")
+        XCTAssertNil(AuthInputValidator.validateEmail("rider@soundly.app"))
+        XCTAssertNotNil(AuthInputValidator.validateEmail(""))
+        XCTAssertNotNil(AuthInputValidator.validateEmail("not-an-email"))
+        XCTAssertNotNil(AuthInputValidator.validateEmail("missing-tld@domain"))
+    }
+
+    func testAuthInputValidatorEnforcesPasswordRules() throws {
+        XCTAssertNotNil(AuthInputValidator.validatePasswordForSignIn(""))
+        XCTAssertNil(AuthInputValidator.validatePasswordForSignIn("secret12"))
+
+        XCTAssertNotNil(AuthInputValidator.validatePasswordForSignUp("short", confirmPassword: "short"))
+        XCTAssertNotNil(AuthInputValidator.validatePasswordForSignUp("        ", confirmPassword: "        "))
+        XCTAssertNotNil(AuthInputValidator.validatePasswordForSignUp("validpass123", confirmPassword: "mismatch123"))
+        XCTAssertNil(AuthInputValidator.validatePasswordForSignUp("validpass123", confirmPassword: "validpass123"))
+    }
+
+    func testAuthUserInitialsUsesDisplayNameOrEmail() throws {
+        let namedUser = AuthUser(
+            uid: "uid-1",
+            email: "marcus@example.com",
+            displayName: "Marcus Curry",
+            isEmailVerified: true,
+            providerIDs: [AuthProviderKind.google.rawValue]
+        )
+        let emailOnlyUser = AuthUser(
+            uid: "uid-2",
+            email: "rider.seattle@example.com",
+            displayName: "",
+            isEmailVerified: false,
+            providerIDs: [AuthProviderKind.password.rawValue]
+        )
+        let applePrivateUser = AuthUser(
+            uid: "uid-3",
+            email: "",
+            displayName: "",
+            isEmailVerified: true,
+            providerIDs: [AuthProviderKind.apple.rawValue]
+        )
+
+        XCTAssertEqual(namedUser.initials, "MC")
+        XCTAssertTrue(namedUser.usesGoogleAuth)
+        XCTAssertFalse(namedUser.usesPasswordAuth)
+        XCTAssertEqual(namedUser.providerSummary, "Google")
+
+        XCTAssertEqual(emailOnlyUser.initials, "RS")
+        XCTAssertTrue(emailOnlyUser.usesPasswordAuth)
+
+        XCTAssertEqual(applePrivateUser.initials, "SR")
+        XCTAssertTrue(applePrivateUser.usesAppleAuth)
+        XCTAssertEqual(applePrivateUser.providerSummary, "Apple")
+    }
+
+    func testAuthNonceGeneratorProducesRandomAndHashedValues() throws {
+        let nonceA = AuthNonceGenerator.randomNonceString(length: 32)
+        let nonceB = AuthNonceGenerator.randomNonceString(length: 32)
+
+        XCTAssertEqual(nonceA.count, 32)
+        XCTAssertNotEqual(nonceA, nonceB)
+        XCTAssertEqual(
+            AuthNonceGenerator.sha256("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        )
+    }
+
+    @MainActor
+    func testUserPreferencesSnapshotRoundTripsAndClampsInvalidValues() throws {
+        let suiteName = "SoundlyTests.UserPreferences.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        defaults.set("Roosevelt Station", forKey: SharedStore.selectedStationIDKey)
+        defaults.set("40_990003", forKey: SharedStore.selectedStopIDKey)
+        defaults.set("Roosevelt Station", forKey: SharedStore.selectedStopNameKey)
+        defaults.set("40_990004", forKey: SharedStore.selectedNorthboundStopIDKey)
+        defaults.set("40_990003", forKey: SharedStore.selectedSouthboundStopIDKey)
+        defaults.set("Invalid Method", forKey: SharedStore.selectedTransitMethodKey)
+        defaults.set("Neon", forKey: SharedStore.appThemeKey)
+        defaults.set("furlongs", forKey: SharedStore.distanceUnitKey)
+        defaults.set(false, forKey: SharedStore.hapticsEnabledKey)
+        defaults.set(999, forKey: SharedStore.autoRefreshIntervalKey)
+        defaults.set(-5, forKey: SharedStore.liveActivityDismissDelayKey)
+        defaults.set("not-json", forKey: SharedStore.savedRoutesKey)
+
+        let snapshot = UserPreferencesSnapshot.from(defaults: defaults)
+        XCTAssertEqual(snapshot.selectedStationID, "Roosevelt Station")
+        XCTAssertEqual(snapshot.selectedTransitMethod, TransitMethod.line1.rawValue)
+        XCTAssertEqual(snapshot.appTheme, AppTheme.system.rawValue)
+        XCTAssertEqual(snapshot.distanceUnit, "miles")
+        XCTAssertFalse(snapshot.hapticsEnabled)
+        XCTAssertEqual(snapshot.autoRefreshInterval, 30)
+        XCTAssertEqual(snapshot.liveActivityDismissDelay, 120)
+        XCTAssertEqual(snapshot.savedRoutesJson, "[]")
+
+        let targetSuite = "SoundlyTests.TargetPreferences.\(UUID().uuidString)"
+        let targetDefaults = try XCTUnwrap(UserDefaults(suiteName: targetSuite))
+        defer { targetDefaults.removePersistentDomain(forName: targetSuite) }
+
+        snapshot.apply(to: targetDefaults)
+        XCTAssertEqual(targetDefaults.string(forKey: SharedStore.selectedStationIDKey), "Roosevelt Station")
+        XCTAssertFalse(targetDefaults.bool(forKey: SharedStore.hapticsEnabledKey))
+
+        SharedStore.resetUserSessionData(in: targetDefaults)
+        XCTAssertNil(targetDefaults.string(forKey: SharedStore.selectedStationIDKey))
+    }
+
+    func testAvatarImageHelperCropsAndCompressesToBoundedSquareBase64() throws {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 400))
+        let rawPNG = renderer.pngData { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 600, height: 400))
+        }
+
+        let base64 = try XCTUnwrap(AvatarImageHelper.makeCompressedBase64(from: rawPNG))
+        XCTAssertFalse(base64.isEmpty)
+        XCTAssertLessThanOrEqual(base64.count, AvatarImageHelper.maxBase64Length)
+
+        let decoded = try XCTUnwrap(AvatarImageHelper.decodeImage(from: base64))
+        XCTAssertEqual(decoded.size.width, AvatarImageHelper.targetDimension)
+        XCTAssertEqual(decoded.size.height, AvatarImageHelper.targetDimension)
     }
 }
 

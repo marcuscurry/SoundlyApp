@@ -88,6 +88,7 @@ struct StationPickerView: View {
             }
         }
         .navigationTitle("Locations")
+        .toolbar(.visible, for: .navigationBar)
         .searchable(text: $searchText, prompt: "Search stations")
         .onSubmit(of: .search) {
             let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
