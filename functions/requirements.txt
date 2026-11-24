@@ -1,2 +1,3 @@
 firebase-functions
 requests
+google-cloud-bigquery

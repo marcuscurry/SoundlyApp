@@ -3,7 +3,14 @@
     {
       "source": "functions",
       "codebase": "default",
-      "runtime": "python311"
+      "runtime": "python311",
+      "ignore": [
+        "venv",
+        "soundly_venv",
+        "__pycache__",
+        "test_*.py",
+        "*.local"
+      ]
     }
   ]
 }
