@@ -1,0 +1,184 @@
+{
+  "appPolicies" : {
+    "eula" : "",
+    "policies" : [
+      {
+        "locale" : "en_US",
+        "policyText" : "",
+        "policyURL" : ""
+      }
+    ]
+  },
+  "identifier" : "8D42E9C0",
+  "nonRenewingSubscriptions" : [
+
+  ],
+  "products" : [
+    {
+      "displayPrice" : "39.99",
+      "familyShareable" : false,
+      "internalID" : "6F9A2103",
+      "localizations" : [
+        {
+          "description" : "One-time permanent unlock for all Soundly Pro commuter features.",
+          "displayName" : "Soundly Pro Commuter Unlock",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "net.rozar.soundly.pro.lifetime",
+      "referenceName" : "Soundly Pro Lifetime",
+      "type" : "NonConsumable"
+    }
+  ],
+  "settings" : {
+    "_applicationInternalID" : "10000001",
+    "_developerTeamID" : "Y529W2G5HB",
+    "_failTransactionsEnabled" : false,
+    "_locale" : "en_US",
+    "_storefront" : "USA",
+    "_storeKitErrors" : [
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Load Products"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Purchase"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Verification"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "App Store Sync"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Subscription Status"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "App Transaction"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Manage Subscriptions Sheet"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Refund Request Sheet"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Offer Code Redeem Sheet"
+      }
+    ]
+  },
+  "subscriptionGroups" : [
+    {
+      "id" : "2149A8E1",
+      "localizations" : [
+        {
+          "description" : "Widgets, Live Activities, Unlimited Routes, and Turbo Refresh.",
+          "displayName" : "Soundly Pro",
+          "locale" : "en_US"
+        }
+      ],
+      "name" : "Soundly Pro",
+      "subscriptions" : [
+        {
+          "adHocOffers" : [
+
+          ],
+          "codeOffers" : [
+            {
+              "displayPrice" : "4.99",
+              "eligibility" : [
+                "new",
+                "existing",
+                "expired"
+              ],
+              "internalID" : "C0DE5001",
+              "isStackable" : true,
+              "numberOfPeriods" : 1,
+              "paymentMode" : "payUpFront",
+              "referenceName" : "SEATTLEVIP",
+              "subscriptionPeriod" : "P1Y"
+            },
+            {
+              "displayPrice" : "0.00",
+              "eligibility" : [
+                "new",
+                "existing",
+                "expired"
+              ],
+              "internalID" : "C0DE5002",
+              "isStackable" : true,
+              "numberOfPeriods" : 1,
+              "paymentMode" : "free",
+              "referenceName" : "SOUNDLYVIPFREE",
+              "subscriptionPeriod" : "P1Y"
+            }
+          ],
+          "displayPrice" : "14.99",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "6F9A2101",
+          "introductoryOffer" : null,
+          "localizations" : [
+            {
+              "description" : "Full access to Soundly Pro billed annually.",
+              "displayName" : "Soundly Pro Annual",
+              "locale" : "en_US"
+            }
+          ],
+          "productID" : "net.rozar.soundly.pro.annual",
+          "recurringSubscriptionPeriod" : "P1Y",
+          "referenceName" : "Soundly Pro Annual",
+          "subscriptionGroupID" : "2149A8E1",
+          "type" : "AutoRenewable"
+        },
+        {
+          "adHocOffers" : [
+
+          ],
+          "codeOffers" : [
+
+          ],
+          "displayPrice" : "2.99",
+          "familyShareable" : false,
+          "groupNumber" : 2,
+          "internalID" : "6F9A2102",
+          "introductoryOffer" : null,
+          "localizations" : [
+            {
+              "description" : "Full access to Soundly Pro billed monthly.",
+              "displayName" : "Soundly Pro Monthly",
+              "locale" : "en_US"
+            }
+          ],
+          "productID" : "net.rozar.soundly.pro.monthly",
+          "recurringSubscriptionPeriod" : "P1M",
+          "referenceName" : "Soundly Pro Monthly",
+          "subscriptionGroupID" : "2149A8E1",
+          "type" : "AutoRenewable"
+        }
+      ]
+    }
+  ],
+  "version" : {
+    "major" : 4,
+    "minor" : 0
+  }
+}
+

@@ -14,6 +14,16 @@
 				<string>com.googleusercontent.apps.670734095126-fe1vppnmi90v01icnmltlluejb9v8853</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>net.rozar.soundly</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>soundly</string>
+			</array>
+		</dict>
 	</array>
 	<key>TRANSIT_PROXY_BASE_URL</key>
 	<string>https://us-west1-soundly-prod-515523.cloudfunctions.net/get_arrivals</string>

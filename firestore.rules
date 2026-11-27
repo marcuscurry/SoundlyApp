@@ -1,0 +1,207 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: users
+// Document ID: {userId} (must match request.auth.uid)
+// Fields:
+//   - uid: string (required, 1..128 chars, immutable) - Firebase Auth UID
+//   - email: string (required, 0..254 chars, matches auth token email or "" when federated provider omits email)
+//   - displayName: string (required, 0..60 chars) - Optional user display name ("" when unset)
+//   - selectedStationID: string (required, 0..80 chars) - Selected station pair ID
+//   - selectedStopID: string (required, 0..40 chars) - Primary/legacy stop ID
+//   - selectedStopName: string (required, 0..80 chars) - Display name for selected stop
+//   - selectedNorthboundStopID: string (required, 0..40 chars) - Northbound platform stop ID
+//   - selectedSouthboundStopID: string (required, 0..40 chars) - Southbound platform stop ID
+//   - selectedTransitMethod: string (required, enum: '1 Line' | '2 Line' | 'All Rail')
+//   - appTheme: string (required, enum: 'System' | 'Light' | 'Dark')
+//   - distanceUnit: string (required, enum: 'miles' | 'kilometers')
+//   - hapticsEnabled: bool (required)
+//   - autoRefreshInterval: int (required, enum: 0 | 5 | 10 | 30 | 60)
+//   - liveActivityDismissDelay: int (required, enum: 0 | 60 | 120 | 300 | 600)
+//   - savedRoutesJson: string (required, 2..16384 chars) - JSON-encoded [SavedRoute]
+//   - avatarBase64: string (optional, 0..98304 chars) - Base64 256x256 JPEG profile photo
+//   - createdAt: timestamp (required, recent on create, immutable on update)
+//   - updatedAt: timestamp (required, recent on create and update)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.uid;
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function validStringLength(field, minLen, maxLen) {
+      return request.resource.data[field] is string &&
+        request.resource.data[field].size() >= minLen &&
+        request.resource.data[field].size() <= maxLen;
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() >= 3 &&
+        email.size() <= 254 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidTokenBoundEmail(email) {
+      return email is string && (
+        (('email' in request.auth.token) &&
+         request.auth.token.email is string &&
+         request.auth.token.email.size() > 0)
+          ? (isValidEmail(email) && email == request.auth.token.email.lower())
+          : (email == "")
+      );
+    }
+
+    function isValidOptionalAvatar(data) {
+      return !('avatarBase64' in data) ||
+        (data.avatarBase64 is string && data.avatarBase64.size() <= 98304);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isRecent(time) {
+      return time is timestamp &&
+        time > request.time - duration.value(5, 'm') &&
+        time <= request.time;
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function requiredUserFields() {
+      return [
+        'uid',
+        'email',
+        'displayName',
+        'selectedStationID',
+        'selectedStopID',
+        'selectedStopName',
+        'selectedNorthboundStopID',
+        'selectedSouthboundStopID',
+        'selectedTransitMethod',
+        'appTheme',
+        'distanceUnit',
+        'hapticsEnabled',
+        'autoRefreshInterval',
+        'liveActivityDismissDelay',
+        'savedRoutesJson',
+        'createdAt',
+        'updatedAt'
+      ];
+    }
+
+    function allowedUserFields() {
+      return [
+        'uid',
+        'email',
+        'displayName',
+        'selectedStationID',
+        'selectedStopID',
+        'selectedStopName',
+        'selectedNorthboundStopID',
+        'selectedSouthboundStopID',
+        'selectedTransitMethod',
+        'appTheme',
+        'distanceUnit',
+        'hapticsEnabled',
+        'autoRefreshInterval',
+        'liveActivityDismissDelay',
+        'savedRoutesJson',
+        'avatarBase64',
+        'createdAt',
+        'updatedAt'
+      ];
+    }
+
+    function isValidUserProfile(data, userId) {
+      return hasRequiredFields(requiredUserFields()) &&
+        hasOnlyAllowedFields(allowedUserFields()) &&
+        validStringLength('uid', 1, 128) &&
+        data.uid == userId &&
+        isValidTokenBoundEmail(data.email) &&
+        validStringLength('displayName', 0, 60) &&
+        validStringLength('selectedStationID', 0, 80) &&
+        validStringLength('selectedStopID', 0, 40) &&
+        validStringLength('selectedStopName', 0, 80) &&
+        validStringLength('selectedNorthboundStopID', 0, 40) &&
+        validStringLength('selectedSouthboundStopID', 0, 40) &&
+        data.selectedTransitMethod in ['1 Line', '2 Line', 'All Rail'] &&
+        data.appTheme in ['System', 'Light', 'Dark'] &&
+        data.distanceUnit in ['miles', 'kilometers'] &&
+        data.hapticsEnabled is bool &&
+        data.autoRefreshInterval is int &&
+        data.autoRefreshInterval in [0, 5, 10, 30, 60] &&
+        data.liveActivityDismissDelay is int &&
+        data.liveActivityDismissDelay in [0, 60, 120, 300, 600] &&
+        validStringLength('savedRoutesJson', 2, 16384) &&
+        isValidOptionalAvatar(data) &&
+        data.createdAt is timestamp &&
+        isRecent(data.updatedAt);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        uidUnchanged() &&
+        isValidUserProfile(request.resource.data, userId) &&
+        isRecent(request.resource.data.createdAt);
+
+      allow update: if isOwner(userId) &&
+        isDocOwner() &&
+        uidNotModified() &&
+        areImmutableFieldsUnchanged(['uid', 'createdAt']) &&
+        isValidUserProfile(request.resource.data, userId);
+
+      allow delete: if isOwner(userId) && isDocOwner();
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

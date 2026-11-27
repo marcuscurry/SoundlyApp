@@ -12,6 +12,7 @@ import WidgetKit
 
 struct StationPickerView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(SubscriptionManager.self) private var subscriptionManager
     @AppStorage(SharedStore.selectedStopIDKey, store: SharedStore.defaults) private var selectedStopID = ""
     @AppStorage(SharedStore.selectedStopNameKey, store: SharedStore.defaults) private var selectedStopName = ""
     @AppStorage(SharedStore.selectedStationIDKey, store: SharedStore.defaults) private var selectedStationID = ""
@@ -68,23 +69,54 @@ struct StationPickerView: View {
                 }
             }
 
-            Section("Advanced Stop ID") {
-                stopIDField
+            Section {
+                if subscriptionManager.isPro {
+                    stopIDField
 
-                TextField("Display name", text: $customStopName)
+                    TextField("Display name", text: $customStopName)
 
-                Button("Use Manual Stop") {
-                    let trimmedStopID = customStopID.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmedStopID.isEmpty else { return }
+                    Button("Use Manual Stop") {
+                        let trimmedStopID = customStopID.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmedStopID.isEmpty else { return }
 
-                    let trimmedName = customStopName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    saveSelection(
-                        stopID: trimmedStopID,
-                        displayName: trimmedName.isEmpty ? "Custom Stop \(trimmedStopID)" : trimmedName,
-                        method: stationListMethod
-                    )
+                        let trimmedName = customStopName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        saveSelection(
+                            stopID: trimmedStopID,
+                            displayName: trimmedName.isEmpty ? "Custom Stop \(trimmedStopID)" : trimmedName,
+                            method: stationListMethod
+                        )
+                    }
+                    .disabled(customStopID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } else {
+                    Button {
+                        HapticFeedback.playImpact(style: .light)
+                        subscriptionManager.presentPaywall(trigger: .manualStopID)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "lock.fill")
+                                .foregroundStyle(.tint)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Unlock Manual Stop IDs")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text("Track any custom OneBusAway stop ID with Soundly Pro.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            ProFeatureBadge()
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .disabled(customStopID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } header: {
+                HStack(spacing: 6) {
+                    Text("Advanced Stop ID")
+                    if !subscriptionManager.isPro {
+                        ProFeatureBadge()
+                    }
+                }
             }
         }
         .navigationTitle("Locations")

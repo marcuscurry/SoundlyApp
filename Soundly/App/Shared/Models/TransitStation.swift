@@ -41,7 +41,8 @@ struct TransitStation: Identifiable, Hashable, Codable {
     }
 
     static var allStationPairs: [TransitStationPair] {
-        line1StationPairs + line2StationPairs
+        var seen: Set<String> = []
+        return (line1StationPairs + line2StationPairs).filter { seen.insert($0.id).inserted }
     }
 
     static let hubStationIDs: [String] = [
@@ -603,6 +604,159 @@ struct TransitStation: Identifiable, Hashable, Codable {
                 subtitle: "Toward Downtown Redmond",
                 latitude: 47.735753,
                 longitude: -122.32504
+            )
+        ),
+        TransitStationPair(
+            name: "Northgate Station",
+            northboundStop: TransitStation(
+                stopID: "40_990006",
+                name: "Northgate Station",
+                subtitle: "Toward Lynnwood City Center",
+                latitude: 47.703414,
+                longitude: -122.328244
+            ),
+            southboundStop: TransitStation(
+                stopID: "40_990005",
+                name: "Northgate Station",
+                subtitle: "Toward Downtown Redmond",
+                latitude: 47.702662,
+                longitude: -122.32832
+            )
+        ),
+        TransitStationPair(
+            name: "Roosevelt Station",
+            northboundStop: TransitStation(
+                stopID: "40_990004",
+                name: "Roosevelt Station",
+                subtitle: "Toward Lynnwood City Center",
+                latitude: 47.677081,
+                longitude: -122.315928
+            ),
+            southboundStop: TransitStation(
+                stopID: "40_990003",
+                name: "Roosevelt Station",
+                subtitle: "Toward Downtown Redmond",
+                latitude: 47.676107,
+                longitude: -122.316041
+            )
+        ),
+        TransitStationPair(
+            name: "U District Station",
+            northboundStop: TransitStation(
+                stopID: "40_990002",
+                name: "U District Station",
+                subtitle: "Toward Lynnwood City Center",
+                latitude: 47.660749,
+                longitude: -122.314067
+            ),
+            southboundStop: TransitStation(
+                stopID: "40_990001",
+                name: "U District Station",
+                subtitle: "Toward Downtown Redmond",
+                latitude: 47.659875,
+                longitude: -122.314194
+            )
+        ),
+        TransitStationPair(
+            name: "University of Washington Station",
+            northboundStop: TransitStation(
+                stopID: "40_99605",
+                name: "University of Washington Station",
+                subtitle: "Toward Lynnwood City Center",
+                latitude: 47.650312,
+                longitude: -122.303736
+            ),
+            southboundStop: TransitStation(
+                stopID: "40_99604",
+                name: "University of Washington Station",
+                subtitle: "Toward Downtown Redmond",
+                latitude: 47.649349,
+                longitude: -122.303795
+            )
+        ),
+        TransitStationPair(
+            name: "Capitol Hill Station",
+            northboundStop: TransitStation(
+                stopID: "40_99603",
+                name: "Capitol Hill Station",
+                subtitle: "Toward Lynnwood City Center",
+                latitude: 47.619621,
+                longitude: -122.320038
+            ),
+            southboundStop: TransitStation(
+                stopID: "40_99610",
+                name: "Capitol Hill Station",
+                subtitle: "Toward Downtown Redmond",
+                latitude: 47.61956,
+                longitude: -122.320389
+            )
+        ),
+        TransitStationPair(
+            name: "Westlake Station",
+            northboundStop: TransitStation(
+                stopID: "40_1121",
+                name: "Westlake Station",
+                subtitle: "Toward Lynnwood City Center",
+                latitude: 47.611759,
+                longitude: -122.335785
+            ),
+            southboundStop: TransitStation(
+                stopID: "40_1108",
+                name: "Westlake Station",
+                subtitle: "Toward Downtown Redmond",
+                latitude: 47.61145,
+                longitude: -122.337532
+            )
+        ),
+        TransitStationPair(
+            name: "Symphony Station",
+            northboundStop: TransitStation(
+                stopID: "40_565",
+                name: "Symphony Station",
+                subtitle: "Toward Lynnwood City Center",
+                latitude: 47.608246,
+                longitude: -122.336166
+            ),
+            southboundStop: TransitStation(
+                stopID: "40_455",
+                name: "Symphony Station",
+                subtitle: "Toward Downtown Redmond",
+                latitude: 47.607246,
+                longitude: -122.335754
+            )
+        ),
+        TransitStationPair(
+            name: "Pioneer Square Station",
+            northboundStop: TransitStation(
+                stopID: "40_532",
+                name: "Pioneer Square Station",
+                subtitle: "Toward Lynnwood City Center",
+                latitude: 47.603199,
+                longitude: -122.331581
+            ),
+            southboundStop: TransitStation(
+                stopID: "40_501",
+                name: "Pioneer Square Station",
+                subtitle: "Toward Downtown Redmond",
+                latitude: 47.602139,
+                longitude: -122.331055
+            )
+        ),
+        TransitStationPair(
+            name: "International District/Chinatown Station",
+            northboundStop: TransitStation(
+                stopID: "40_621",
+                name: "International District/Chinatown Station",
+                subtitle: "Toward Lynnwood City Center",
+                latitude: 47.598438,
+                longitude: -122.32782
+            ),
+            southboundStop: TransitStation(
+                stopID: "40_623",
+                name: "International District/Chinatown Station",
+                subtitle: "Toward Downtown Redmond",
+                latitude: 47.59766,
+                longitude: -122.328217
             )
         ),
         TransitStationPair(

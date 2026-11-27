@@ -275,7 +275,16 @@ struct SavedRoutePlan: Hashable {
         4,   // Mountlake Terrace
         7,   // Shoreline North/185th
         10,  // Shoreline South/148th
-        36,  // Judkins Park (Shoreline South to ID is 22 mins, ID to Judkins Park is 4 mins)
+        14,  // Northgate
+        17,  // Roosevelt
+        19,  // U District
+        21,  // UW
+        25,  // Capitol Hill
+        28,  // Westlake
+        29,  // Symphony
+        31,  // Pioneer Square
+        32,  // ID/Chinatown
+        36,  // Judkins Park
         42,  // Mercer Island
         46,  // South Bellevue
         51,  // Bellevue Downtown

@@ -1,26 +1,29 @@
 import Foundation
 
 enum SharedStore {
-    static let appGroupIdentifier = "group.net.rozar.soundly"
-    static let selectedStopIDKey = "selectedStopID"
-    static let selectedStopNameKey = "selectedStopName"
-    static let selectedStationIDKey = "selectedStationID"
-    static let selectedNorthboundStopIDKey = "selectedNorthboundStopID"
-    static let selectedSouthboundStopIDKey = "selectedSouthboundStopID"
-    static let selectedTransitMethodKey = "selectedTransitMethod"
-    static let savedRoutesKey = "savedRoutes"
-    static let appThemeKey = "appTheme"
-    static let hapticsEnabledKey = "hapticsEnabled"
-    static let distanceUnitKey = "distanceUnit"
-    static let autoRefreshIntervalKey = "autoRefreshInterval"
-    static let liveActivityDismissDelayKey = "liveActivityDismissDelay"
-    static let profileAvatarBase64Key = "profileAvatarBase64"
+    nonisolated static let appGroupIdentifier = "group.net.rozar.soundly"
+    nonisolated static let selectedStopIDKey = "selectedStopID"
+    nonisolated static let selectedStopNameKey = "selectedStopName"
+    nonisolated static let selectedStationIDKey = "selectedStationID"
+    nonisolated static let selectedNorthboundStopIDKey = "selectedNorthboundStopID"
+    nonisolated static let selectedSouthboundStopIDKey = "selectedSouthboundStopID"
+    nonisolated static let selectedTransitMethodKey = "selectedTransitMethod"
+    nonisolated static let savedRoutesKey = "savedRoutes"
+    nonisolated static let appThemeKey = "appTheme"
+    nonisolated static let hapticsEnabledKey = "hapticsEnabled"
+    nonisolated static let distanceUnitKey = "distanceUnit"
+    nonisolated static let autoRefreshIntervalKey = "autoRefreshInterval"
+    nonisolated static let liveActivityDismissDelayKey = "liveActivityDismissDelay"
+    nonisolated static let profileAvatarBase64Key = "profileAvatarBase64"
+    nonisolated static let isProUnlockedKey = "isProUnlocked"
+    nonisolated static let debugProOverrideKey = "debugProOverride"
+    nonisolated static let showDebugTierPillKey = "showDebugTierPill"
 
-    static var defaults: UserDefaults {
+    nonisolated static var defaults: UserDefaults {
         UserDefaults(suiteName: appGroupIdentifier) ?? .standard
     }
 
-    static func resetUserSessionData(in defaults: UserDefaults = SharedStore.defaults) {
+    nonisolated static func resetUserSessionData(in defaults: UserDefaults = SharedStore.defaults) {
         let keysToRemove = [
             selectedStopIDKey,
             selectedStopNameKey,

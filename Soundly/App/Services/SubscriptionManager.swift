@@ -1,0 +1,357 @@
+import Foundation
+import Observation
+import StoreKit
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
+
+enum ProPurchaseOutcome: Equatable {
+    case purchased(ProPlanKind)
+    case pending
+    case cancelled
+    case failed(String)
+}
+
+@MainActor
+@Observable
+final class SubscriptionManager {
+    private(set) var products: [Product] = []
+    private(set) var storeKitPlan: ProPlanKind = .free
+    private(set) var hasActiveAutoRenewingSubscription = false
+    private(set) var isInBillingRetry = false
+    private(set) var gracePeriodExpirationDate: Date?
+    private(set) var expirationDate: Date?
+    private(set) var isLoadingProducts = false
+    private(set) var isPurchasing = false
+    private(set) var statusMessage: String?
+    private(set) var errorMessage: String?
+
+    /// Set to true right after a user with an active auto-renewing Monthly/Annual plan purchases Lifetime,
+    /// so the UI prompts them to turn off auto-renew in Apple Subscriptions and avoid double-billing.
+    var shouldPromptCancelRecurringAfterLifetime = false
+
+    /// Controls global paywall presentation (e.g. from `soundly://pro` widget deep links).
+    var presentedPaywallTrigger: PaywallEntryTrigger?
+
+    #if DEBUG
+    var debugOverride: DebugProOverride {
+        didSet {
+            defaults.set(debugOverride.rawValue, forKey: SharedStore.debugProOverrideKey)
+            handleEffectiveEntitlementChange()
+        }
+    }
+
+    var showDebugTierPill: Bool {
+        didSet {
+            defaults.set(showDebugTierPill, forKey: SharedStore.showDebugTierPillKey)
+        }
+    }
+    #endif
+
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private var updatesTask: Task<Void, Never>?
+    @ObservationIgnored private var lastEffectiveIsPro: Bool
+
+    init(
+        defaults: UserDefaults? = nil,
+        launchArguments: [String] = ProcessInfo.processInfo.arguments,
+        startStoreKitListeners: Bool = true
+    ) {
+        let resolvedDefaults = defaults ?? SharedStore.defaults
+        self.defaults = resolvedDefaults
+
+        #if DEBUG
+        let storedOverride = resolvedDefaults.string(forKey: SharedStore.debugProOverrideKey) ?? ""
+        var initialOverride = DebugProOverride(rawValue: storedOverride) ?? .storeKit
+        if launchArguments.contains("-SoundlyForcePro") {
+            initialOverride = .forcePro
+            resolvedDefaults.set(initialOverride.rawValue, forKey: SharedStore.debugProOverrideKey)
+        } else if launchArguments.contains("-SoundlyForceFree") {
+            initialOverride = .forceFree
+            resolvedDefaults.set(initialOverride.rawValue, forKey: SharedStore.debugProOverrideKey)
+        }
+        self.debugOverride = initialOverride
+
+        if let explicitPillPref = resolvedDefaults.object(forKey: SharedStore.showDebugTierPillKey) as? Bool,
+           launchArguments.contains("-SoundlyDebugMode") {
+            self.showDebugTierPill = explicitPillPref
+        } else {
+            self.showDebugTierPill = launchArguments.contains("-SoundlyDebugMode")
+        }
+        #endif
+
+        self.lastEffectiveIsPro = ProAccessRules.isProEnabled(in: resolvedDefaults)
+
+        guard startStoreKitListeners else { return }
+
+        // Start listening to StoreKit 2 transaction updates immediately on launch so external
+        // Offer Code / Promo Code redemptions (`apps.apple.com/redeem`) and Ask-to-Buy approvals
+        // unlock Pro as soon as the app opens.
+        self.updatesTask = Task { [weak self] in
+            await self?.observeTransactionUpdates()
+        }
+
+        Task { [weak self] in
+            await self?.bootstrap()
+        }
+    }
+
+    func stopObservingUpdates() {
+        updatesTask?.cancel()
+        updatesTask = nil
+    }
+
+    nonisolated deinit {}
+
+    var isPro: Bool {
+        #if DEBUG
+        switch debugOverride {
+        case .forceFree:
+            return false
+        case .forcePro:
+            return true
+        case .storeKit:
+            break
+        }
+        #endif
+        return storeKitPlan.isPro
+    }
+
+    var activePlan: ProPlanKind {
+        #if DEBUG
+        switch debugOverride {
+        case .forceFree:
+            return .free
+        case .forcePro:
+            return storeKitPlan.isPro ? storeKitPlan : .annual
+        case .storeKit:
+            break
+        }
+        #endif
+        return storeKitPlan
+    }
+
+    func product(for id: SoundlyProProductID) -> Product? {
+        products.first { $0.id == id.rawValue }
+    }
+
+    func clearMessages() {
+        statusMessage = nil
+        errorMessage = nil
+    }
+
+    func presentPaywall(trigger: PaywallEntryTrigger) {
+        clearMessages()
+        AppAnalytics.logPaywallViewed(trigger: trigger.rawValue)
+        presentedPaywallTrigger = trigger
+    }
+
+    #if DEBUG
+    func toggleDebugProTier() {
+        HapticFeedback.playImpact(style: .medium)
+        debugOverride = isPro ? .forceFree : .forcePro
+    }
+    #endif
+
+    func bootstrap() async {
+        await loadProductsIfNeeded()
+        await refreshEntitlements()
+    }
+
+    func loadProductsIfNeeded(force: Bool = false) async {
+        guard force || products.isEmpty else { return }
+        guard !isLoadingProducts else { return }
+        isLoadingProducts = true
+        defer { isLoadingProducts = false }
+
+        do {
+            let fetched = try await Product.products(for: SoundlyProProductID.allIDs)
+            products = fetched.sorted { lhs, rhs in
+                let leftRank = SoundlyProProductID(rawValue: lhs.id)?.sortRank ?? 99
+                let rightRank = SoundlyProProductID(rawValue: rhs.id)?.sortRank ?? 99
+                return leftRank < rightRank
+            }
+        } catch {
+            // Keep silent during background bootstrap; surface only when user interacts if still empty.
+            if force {
+                errorMessage = "Couldn't load App Store plans right now. Check your connection and try again."
+            }
+        }
+    }
+
+    func purchase(productID: SoundlyProProductID, firebaseUID: String?) async -> ProPurchaseOutcome {
+        if products.isEmpty {
+            await loadProductsIfNeeded(force: true)
+        }
+        guard let storeProduct = product(for: productID) else {
+            let message = "This plan isn't available from the App Store right now. Please try again in a moment."
+            errorMessage = message
+            return .failed(message)
+        }
+        return await purchase(storeProduct, firebaseUID: firebaseUID)
+    }
+
+    func purchase(_ product: Product, firebaseUID: String?) async -> ProPurchaseOutcome {
+        guard !isPurchasing else { return .cancelled }
+        isPurchasing = true
+        clearMessages()
+        defer { isPurchasing = false }
+
+        let hadAutoRenewingPlanBeforePurchase = hasActiveAutoRenewingSubscription
+
+        var options: Set<Product.PurchaseOption> = []
+        if let token = ProAccessRules.appAccountToken(forFirebaseUID: firebaseUID) {
+            options.insert(.appAccountToken(token))
+        }
+
+        do {
+            let result = try await product.purchase(options: options)
+            switch result {
+            case .success(let verification):
+                guard case .verified(let transaction) = verification else {
+                    let message = "The App Store couldn't verify this purchase."
+                    errorMessage = message
+                    return .failed(message)
+                }
+
+                await transaction.finish()
+                await refreshEntitlements()
+
+                let unlockedPlan = SoundlyProProductID(rawValue: product.id)?.planKind ?? storeKitPlan
+                if unlockedPlan == .lifetime && hadAutoRenewingPlanBeforePurchase {
+                    shouldPromptCancelRecurringAfterLifetime = true
+                }
+
+                HapticFeedback.playNotification(type: .success)
+                AppAnalytics.logProPurchaseCompleted(productID: product.id)
+                statusMessage = "Welcome to Soundly Pro!"
+                return .purchased(unlockedPlan)
+
+            case .pending:
+                statusMessage = "Purchase is pending approval. Soundly Pro will unlock automatically once approved."
+                return .pending
+
+            case .userCancelled:
+                return .cancelled
+
+            @unknown default:
+                return .cancelled
+            }
+        } catch {
+            let message = "Purchase couldn't be completed: \(error.localizedDescription)"
+            errorMessage = message
+            return .failed(message)
+        }
+    }
+
+    func restorePurchases() async {
+        guard !isPurchasing else { return }
+        isPurchasing = true
+        clearMessages()
+        defer { isPurchasing = false }
+
+        do {
+            try await AppStore.sync()
+            await refreshEntitlements()
+            if storeKitPlan.isPro {
+                HapticFeedback.playNotification(type: .success)
+                AppAnalytics.logProRestored(plan: storeKitPlan.rawValue)
+                statusMessage = "Restored \(storeKitPlan.displayName)."
+            } else {
+                errorMessage = "No active Soundly Pro purchases were found for this Apple Account."
+            }
+        } catch {
+            errorMessage = "Couldn't restore purchases: \(error.localizedDescription)"
+        }
+    }
+
+    func refreshEntitlements() async {
+        var hasLifetime = false
+        var bestSubscriptionPlan: ProPlanKind = .free
+        var latestExpiration: Date?
+        let now = Date()
+
+        for await result in Transaction.currentEntitlements {
+            guard case .verified(let transaction) = result else { continue }
+            guard transaction.revocationDate == nil else { continue }
+            guard let knownProduct = SoundlyProProductID(rawValue: transaction.productID) else { continue }
+
+            switch knownProduct {
+            case .lifetime:
+                hasLifetime = true
+            case .annual:
+                if let exp = transaction.expirationDate, exp <= now { continue }
+                bestSubscriptionPlan = .annual
+                if let exp = transaction.expirationDate, latestExpiration == nil || exp > latestExpiration! {
+                    latestExpiration = exp
+                }
+            case .monthly:
+                if let exp = transaction.expirationDate, exp <= now { continue }
+                if bestSubscriptionPlan != .annual {
+                    bestSubscriptionPlan = .monthly
+                }
+                if let exp = transaction.expirationDate, latestExpiration == nil || exp > latestExpiration! {
+                    latestExpiration = exp
+                }
+            }
+        }
+
+        // Inspect subscription renewal state for billing retry / grace period banners and double-billing guard.
+        var autoRenewActive = false
+        var billingRetry = false
+        var graceExpiration: Date?
+
+        if let subProduct = products.first(where: { $0.subscription != nil }),
+           let statuses = try? await subProduct.subscription?.status {
+            for status in statuses {
+                if case .verified(let renewalInfo) = status.renewalInfo {
+                    if renewalInfo.willAutoRenew && (status.state == .subscribed || status.state == .inGracePeriod) {
+                        autoRenewActive = true
+                    }
+                    if let graceDate = renewalInfo.gracePeriodExpirationDate, graceDate > now {
+                        graceExpiration = graceDate
+                    }
+                }
+                if status.state == .inBillingRetryPeriod {
+                    billingRetry = true
+                }
+            }
+        }
+
+        let resolvedPlan: ProPlanKind = hasLifetime ? .lifetime : bestSubscriptionPlan
+        storeKitPlan = resolvedPlan
+        expirationDate = hasLifetime ? nil : latestExpiration
+        hasActiveAutoRenewingSubscription = autoRenewActive
+        isInBillingRetry = billingRetry
+        gracePeriodExpirationDate = graceExpiration
+
+        defaults.set(resolvedPlan.isPro, forKey: SharedStore.isProUnlockedKey)
+        handleEffectiveEntitlementChange()
+    }
+
+    private func handleEffectiveEntitlementChange() {
+        let currentEffective = ProAccessRules.isProEnabled(in: defaults)
+        let changed = currentEffective != lastEffectiveIsPro
+        lastEffectiveIsPro = currentEffective
+
+        if !currentEffective {
+            LiveActivityManager.shared.stopAllActivities()
+        }
+
+        if changed {
+            #if canImport(WidgetKit)
+            WidgetCenter.shared.reloadTimelines(ofKind: "TransitWidget")
+            #endif
+        }
+    }
+
+    private func observeTransactionUpdates() async {
+        for await result in Transaction.updates {
+            if case .verified(let transaction) = result {
+                await transaction.finish()
+            }
+            await refreshEntitlements()
+        }
+    }
+}
+

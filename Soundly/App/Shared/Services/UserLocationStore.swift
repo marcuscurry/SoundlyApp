@@ -72,6 +72,8 @@ final class UserLocationStore: NSObject, ObservableObject {
         bestLocation = nil
         isRefiningLocation = false
     }
+
+    nonisolated deinit {}
 }
 
 extension UserLocationStore: CLLocationManagerDelegate {

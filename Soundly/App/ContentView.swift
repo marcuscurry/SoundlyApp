@@ -21,6 +21,7 @@ private let demoPreviewCacheTTL: TimeInterval = 45
 struct ContentView: View {
     @Environment(AuthManager.self) private var authManager
     @Environment(UserProfileSyncService.self) private var profileSync
+    @Environment(SubscriptionManager.self) private var subscriptionManager
 
     // `@AppStorage` connects a Swift property to UserDefaults.
     // When the value changes here, SwiftUI writes it to storage automatically.
@@ -206,7 +207,9 @@ struct ContentView: View {
             }
             .tag(AppTab.favorites)
         }
-        .preferredColorScheme(AppTheme(rawValue: appThemeRawValue)?.colorScheme)
+        .preferredColorScheme(
+            ProAccessRules.effectiveAppTheme(appThemeRawValue, isPro: subscriptionManager.isPro).colorScheme
+        )
         .onAppear {
             // `onAppear` runs when this root view first appears.
             // It is a good place to repair stored values and load persisted route data.
@@ -269,10 +272,11 @@ struct ContentView: View {
 
     /// Identifies the saved-route estimate request so route edits immediately refresh travel times.
     private var savedRoutesReloadKey: String {
-        // Changing any route detail should trigger a fresh estimate lookup.
-        savedRoutes
+        // Changing any route detail or Pro entitlement should trigger a fresh estimate lookup.
+        let routesKey = savedRoutes
             .map { "\($0.id):\($0.transitMethod.rawValue):\($0.originStationID):\($0.destinationStationID)" }
             .joined(separator: "|")
+        return "\(subscriptionManager.isPro):\(routesKey)"
     }
 
     /// Splits arrivals by direction for the selected station pair.
@@ -417,7 +421,12 @@ struct ContentView: View {
             }
         }
 
-        let routes = savedRoutes
+        let routes = ProAccessRules.partitionedRoutes(savedRoutes, isPro: subscriptionManager.isPro).active
+        guard !routes.isEmpty else {
+            savedRouteEstimates = [:]
+            savedRouteErrors = [:]
+            return
+        }
         let transitAPI = transitAPI
         var nextEstimates: [String: SavedRouteEstimate] = [:]
         var nextErrors: [String: String] = [:]
@@ -727,5 +736,6 @@ struct ContentView_Previews: PreviewProvider {
         ContentView()
             .environment(AuthManager())
             .environment(UserProfileSyncService())
+            .environment(SubscriptionManager())
     }
 }

@@ -47,6 +47,7 @@ struct HomeTabView: View {
     let onAdvanceDemoPreview: (_ advance: Bool) async -> Void
     let onSelectStation: (TransitStationPair) -> Void
 
+    @Environment(SubscriptionManager.self) private var subscriptionManager
     @State private var trackedArrivalID: String?
     @AppStorage(SharedStore.autoRefreshIntervalKey, store: SharedStore.defaults) private var autoRefreshInterval = 30
     @State private var isAlertsExpanded = false
@@ -127,6 +128,13 @@ struct HomeTabView: View {
 
             Spacer(minLength: 8)
 
+            #if DEBUG
+            if !isProfilePillExpanded && subscriptionManager.showDebugTierPill {
+                DebugTierQuickTogglePill()
+                    .transition(.opacity)
+            }
+            #endif
+
             ExpandingProfilePillMenu(isExpanded: $isProfilePillExpanded) { destination in
                 headerDestination = destination
             }
@@ -146,8 +154,12 @@ struct HomeTabView: View {
         while !Task.isCancelled {
             await onLoadArrivals(shouldShowLoading)
             shouldShowLoading = false
-            if autoRefreshInterval > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(autoRefreshInterval) * 1_000_000_000)
+            let effectiveInterval = ProAccessRules.effectiveAutoRefreshInterval(
+                autoRefreshInterval,
+                isPro: subscriptionManager.isPro
+            )
+            if effectiveInterval > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(effectiveInterval) * 1_000_000_000)
             } else {
                 // Off: pause refresh loop briefly
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -279,8 +291,8 @@ struct HomeTabView: View {
                     )
 
                     LandingFeatureCard(
-                        title: "Widget ready",
-                        description: "Your selected station carries over to the widget so the same stop is always close by.",
+                        title: "Soundly Pro commuter tools",
+                        description: "Upgrade anytime for Home Screen widgets, Dynamic Island countdowns, and unlimited saved routes.",
                         systemImage: "square.grid.2x2"
                     )
                 }
@@ -847,6 +859,7 @@ private struct ArrivalManifestSection: View {
 }
 
 private struct ArrivalManifestRow: View {
+    @Environment(SubscriptionManager.self) private var subscriptionManager
     let arrival: Arrival
     let stationName: String
     @Binding var trackedArrivalID: String?
@@ -890,6 +903,11 @@ private struct ArrivalManifestRow: View {
             }
 
             Button {
+                guard subscriptionManager.isPro else {
+                    HapticFeedback.playImpact(style: .light)
+                    subscriptionManager.presentPaywall(trigger: .liveActivity)
+                    return
+                }
                 HapticFeedback.playNotification(type: .success)
                 if trackedArrivalID == arrival.id {
                     LiveActivityManager.shared.stopAllActivities()
@@ -899,10 +917,21 @@ private struct ArrivalManifestRow: View {
                     trackedArrivalID = arrival.id
                 }
             } label: {
-                Image(systemName: trackedArrivalID == arrival.id ? "bell.badge.fill" : "bell")
-                    .font(.title3)
-                    .foregroundStyle(trackedArrivalID == arrival.id ? Color.accentColor : Color.secondary)
-                    .frame(width: 44, height: 44)
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: trackedArrivalID == arrival.id && subscriptionManager.isPro ? "bell.badge.fill" : "bell")
+                        .font(.title3)
+                        .foregroundStyle(trackedArrivalID == arrival.id && subscriptionManager.isPro ? Color.accentColor : Color.secondary)
+                        .frame(width: 44, height: 44)
+
+                    if !subscriptionManager.isPro {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.tint)
+                            .padding(4)
+                            .background(Color(.secondarySystemBackground), in: Circle())
+                            .offset(x: -4, y: 4)
+                    }
+                }
             }
             .buttonStyle(.plain)
         }

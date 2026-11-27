@@ -13,6 +13,7 @@ private let visibleWidgetArrivalLimit = 3
 private let widgetLoadedRefreshInterval: TimeInterval = 5 * 60
 private let widgetErrorRefreshInterval: TimeInterval = 2 * 60
 private let widgetNeedsSelectionRefreshInterval: TimeInterval = 15 * 60
+private let widgetLockedProRefreshInterval: TimeInterval = 60 * 60
 
 @main
 struct TransitWidgetBundle: WidgetBundle {
@@ -56,6 +57,21 @@ struct Provider: TimelineProvider {
         let stopName = stationPair?.name ?? defaults.string(forKey: SharedStore.selectedStopNameKey) ?? "Choose a stop"
         let storedMethod = TransitMethod(rawValue: defaults.string(forKey: SharedStore.selectedTransitMethodKey) ?? "") ?? .line1
         let method = TransitMethod.productionMethods.contains(storedMethod) ? storedMethod : .line1
+
+        guard ProAccessRules.isProEnabled(in: defaults) else {
+            let entry = TransitWidgetEntry(
+                date: .now,
+                fetchedAt: .now,
+                state: .lockedPro,
+                stopName: "Soundly Pro",
+                arrivals: [],
+                selectedMethod: method,
+                message: "Tap to unlock live Home Screen Link arrivals."
+            )
+            completion(Provider.timeline(from: entry, refreshInterval: widgetLockedProRefreshInterval))
+            return
+        }
+
         let stopIDs = Provider.selectedArrivalStopIDs(
             stopID: stopID,
             northboundStopID: northboundStopID,
@@ -220,6 +236,7 @@ enum WidgetState {
     case error
     case needsSelection
     case closed
+    case lockedPro
 }
 
 struct TransitWidgetEntryView: View {
@@ -234,15 +251,26 @@ struct TransitWidgetEntryView: View {
                 WidgetTrackView()
             }
             .padding(.horizontal, widgetFamily == .systemSmall ? 10 : 24)
-            .opacity(entry.state == .closed ? 0.08 : 0.72)
+            .opacity(entry.state == .closed ? 0.08 : (entry.state == .lockedPro ? 0.32 : 0.72))
 
             VStack(alignment: .leading, spacing: widgetFamily == .systemSmall ? 8 : 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Nearest trains")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(entry.state == .closed ? .white.opacity(0.6) : .secondary)
+                    if entry.state == .lockedPro {
+                        HStack(spacing: 6) {
+                            Image(systemName: "lock.fill")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.tint)
+                            Text("SOUNDLY PRO")
+                                .font(.caption2.weight(.heavy))
+                                .foregroundStyle(.tint)
+                        }
+                    } else {
+                        Text("Nearest trains")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(entry.state == .closed ? .white.opacity(0.6) : .secondary)
+                    }
 
-                    Text(entry.stopName)
+                    Text(entry.state == .lockedPro ? (widgetFamily == .systemSmall ? "Unlock Widget" : "Unlock Home Screen Widgets") : entry.stopName)
                         .font(widgetFamily == .systemSmall ? .headline : .title3.weight(.bold))
                         .lineLimit(2)
                         .minimumScaleFactor(0.82)
@@ -264,6 +292,12 @@ struct TransitWidgetEntryView: View {
                             WidgetDirectionView(title: entry.selectedMethod.secondaryDirectionTitle, arrivals: secondaryDirectionArrivals, entryDate: entry.date)
                         }
                     }
+                case .lockedPro:
+                    Text(widgetFamily == .systemSmall ? "Upgrade for live Link countdowns." : "See live 1 Line & 2 Line countdowns right from your Home Screen.")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(widgetFamily == .systemSmall ? 3 : 2)
+                        .minimumScaleFactor(0.85)
                 case .closed:
                     HStack(spacing: 12) {
                         Image(systemName: "moon.stars.fill")
@@ -305,14 +339,25 @@ struct TransitWidgetEntryView: View {
                         .minimumScaleFactor(0.82)
                 }
 
-                Text("Updated \(entry.fetchedAt.formatted(date: .omitted, time: .shortened))")
-                    .font(.caption2)
-                    .foregroundStyle(entry.state == .closed ? .white.opacity(0.5) : .secondary)
+                if entry.state == .lockedPro {
+                    HStack(spacing: 4) {
+                        Text("Tap to upgrade")
+                        Image(systemName: "arrow.up.right")
+                    }
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.tint)
                     .lineLimit(1)
+                } else {
+                    Text("Updated \(entry.fetchedAt.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption2)
+                        .foregroundStyle(entry.state == .closed ? .white.opacity(0.5) : .secondary)
+                        .lineLimit(1)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .padding(widgetFamily == .systemSmall ? 14 : 18)
         }
+        .widgetURL(entry.state == .lockedPro ? ProDeepLink.paywallURL : nil)
         .containerBackground(for: .widget) {
             if entry.state == .closed {
                 WidgetNightSkyBackground()

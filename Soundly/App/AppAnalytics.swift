@@ -46,6 +46,24 @@ enum AppAnalytics {
         ])
     }
 
+    static func logPaywallViewed(trigger: String) {
+        log("paywall_viewed", parameters: [
+            "trigger": trigger,
+        ])
+    }
+
+    static func logProPurchaseCompleted(productID: String) {
+        log("pro_purchase_completed", parameters: [
+            "product_id": productID,
+        ])
+    }
+
+    static func logProRestored(plan: String) {
+        log("pro_restored", parameters: [
+            "plan": plan,
+        ])
+    }
+
     private static func log(_ name: String, parameters: [String: Any]) {
         #if canImport(FirebaseAnalytics)
         Analytics.logEvent(name, parameters: parameters)

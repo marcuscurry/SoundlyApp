@@ -6,6 +6,8 @@ final class LiveActivityManager {
     static let shared = LiveActivityManager()
     
     private init() {}
+
+    nonisolated deinit {}
     
     var isLiveActivitiesEnabled: Bool {
         ActivityAuthorizationInfo().areActivitiesEnabled
@@ -78,6 +80,7 @@ final class LiveActivityManager {
     }
     
     func stopAllActivities() {
+        guard isLiveActivitiesEnabled else { return }
         for activity in Activity<TransitActivityAttributes>.activities {
             let activeActivity = activity
             Task {

@@ -10,6 +10,7 @@ import XCTest
 import CoreLocation
 import UIKit
 
+@MainActor
 final class SoundlyTests: XCTestCase {
     func testArrivalUsesPredictedTimeWhenAvailable() throws {
         let scheduled = Int64(Date().addingTimeInterval(10 * 60).timeIntervalSince1970 * 1_000)
@@ -56,7 +57,7 @@ final class SoundlyTests: XCTestCase {
             status: "Scheduled"
         )
 
-        XCTAssertEqual(immediateArrival.relativeMinutesText, "0m")
+        XCTAssertEqual(immediateArrival.relativeMinutesText, "Arriving")
         XCTAssertEqual(arrival.relativeMinutesText, "5m")
     }
 
@@ -107,6 +108,57 @@ final class SoundlyTests: XCTestCase {
         XCTAssertEqual(bellevueStation.northboundStop.stopID, "40_E15-T1")
         XCTAssertEqual(bellevueStation.southboundStop.stopID, "40_E15-T2")
         XCTAssertEqual(downtownRedmondStation.name, "Downtown Redmond")
+    }
+
+    func testLine2IncludesSharedLine1CorridorStopsAndPlansRoutes() throws {
+        let sharedNames = [
+            "Lynnwood City Center",
+            "Mountlake Terrace",
+            "Shoreline North/185th",
+            "Shoreline South/148th",
+            "Northgate Station",
+            "Roosevelt Station",
+            "U District Station",
+            "University of Washington Station",
+            "Capitol Hill Station",
+            "Westlake Station",
+            "Symphony Station",
+            "Pioneer Square Station",
+            "International District/Chinatown Station",
+        ]
+
+        let line2Names = TransitStation.line2StationPairs.map(\.name)
+        for name in sharedNames {
+            XCTAssertTrue(line2Names.contains(name), "Expected 2 Line stations to contain shared station \(name)")
+            let pair = try XCTUnwrap(TransitStation.stationPair(id: name))
+            XCTAssertTrue(pair.isOnLine1 && pair.isOnLine2)
+        }
+
+        // Deduplicated allStationPairs
+        let allIDs = TransitStation.allStationPairs.map(\.id)
+        XCTAssertEqual(allIDs.count, Set(allIDs).count)
+
+        // SavedRoutePlan works on 2 Line between a shared Seattle stop and an Eastside stop
+        let crosslakeRoute = SavedRoute(
+            transitMethod: .line2,
+            originStationID: "Westlake Station",
+            destinationStationID: "Bellevue Downtown"
+        )
+        let crosslakePlan = try XCTUnwrap(crosslakeRoute.plan)
+        XCTAssertEqual(crosslakePlan.direction, .secondary)
+        XCTAssertEqual(crosslakePlan.originStopID, "40_1108")
+        XCTAssertEqual(crosslakePlan.rideMinutes, 23)
+
+        // SavedRoutePlan works on 2 Line between two shared stops
+        let sharedSegmentRoute = SavedRoute(
+            transitMethod: .line2,
+            originStationID: "Capitol Hill Station",
+            destinationStationID: "Roosevelt Station"
+        )
+        let sharedPlan = try XCTUnwrap(sharedSegmentRoute.plan)
+        XCTAssertEqual(sharedPlan.direction, .primary)
+        XCTAssertEqual(sharedPlan.originStopID, "40_99603")
+        XCTAssertEqual(sharedPlan.rideMinutes, 8)
     }
 
     func testRouteDirectionInfersCommonTerminals() throws {
@@ -273,7 +325,7 @@ final class SoundlyTests: XCTestCase {
 
         XCTAssertEqual(plan.direction, .secondary)
         XCTAssertEqual(plan.originStopID, "40_990003")
-        XCTAssertEqual(plan.rideMinutes, 6)
+        XCTAssertEqual(plan.rideMinutes, 8)
     }
 
     func testSavedRoutePlanChoosesNorthboundPlatformForEarlierStation() throws {
@@ -287,7 +339,7 @@ final class SoundlyTests: XCTestCase {
 
         XCTAssertEqual(plan.direction, .primary)
         XCTAssertEqual(plan.originStopID, "40_99603")
-        XCTAssertEqual(plan.rideMinutes, 6)
+        XCTAssertEqual(plan.rideMinutes, 8)
     }
 
     func testSavedRouteEstimateAddsWaitAndRideTime() throws {
@@ -614,6 +666,115 @@ final class SoundlyTests: XCTestCase {
         let decoded = try XCTUnwrap(AvatarImageHelper.decodeImage(from: base64))
         XCTAssertEqual(decoded.size.width, AvatarImageHelper.targetDimension)
         XCTAssertEqual(decoded.size.height, AvatarImageHelper.targetDimension)
+    }
+
+    // MARK: - Free vs. Soundly Pro Entitlement Rules Tests
+
+    func testProAccessRulesEnforcesTwoSavedRoutesOnFreeAndPreservesLockedRoutes() throws {
+        let routes = (1...4).map { index in
+            SavedRoute(
+                id: "route-\(index)",
+                name: "Commute \(index)",
+                symbol: .emoji("🚆"),
+                transitMethod: .line1,
+                originStationID: "Roosevelt Station",
+                destinationStationID: "Westlake Station"
+            )
+        }
+
+        XCTAssertTrue(ProAccessRules.canAddSavedRoute(currentCount: 0, isPro: false))
+        XCTAssertTrue(ProAccessRules.canAddSavedRoute(currentCount: 1, isPro: false))
+        XCTAssertFalse(ProAccessRules.canAddSavedRoute(currentCount: 2, isPro: false))
+        XCTAssertTrue(ProAccessRules.canAddSavedRoute(currentCount: 10, isPro: true))
+
+        let freePartition = ProAccessRules.partitionedRoutes(routes, isPro: false)
+        XCTAssertEqual(freePartition.active.map(\.id), ["route-1", "route-2"])
+        XCTAssertEqual(freePartition.locked.map(\.id), ["route-3", "route-4"])
+        // Custom names stay preserved on Free
+        XCTAssertEqual(freePartition.active.first?.title, "Commute 1")
+
+        let proPartition = ProAccessRules.partitionedRoutes(routes, isPro: true)
+        XCTAssertEqual(proPartition.active.count, 4)
+        XCTAssertTrue(proPartition.locked.isEmpty)
+    }
+
+    func testProAccessRulesClampsSymbolsRefreshAndThemeOnFree() throws {
+        let customEmoji = SavedRouteSymbol.emoji("✈️")
+        XCTAssertEqual(ProAccessRules.effectiveRouteSymbol(customEmoji, isPro: false), .default)
+        XCTAssertEqual(ProAccessRules.effectiveRouteSymbol(customEmoji, isPro: true), customEmoji)
+
+        XCTAssertEqual(ProAccessRules.effectiveAutoRefreshInterval(5, isPro: false), 30)
+        XCTAssertEqual(ProAccessRules.effectiveAutoRefreshInterval(10, isPro: false), 30)
+        XCTAssertEqual(ProAccessRules.effectiveAutoRefreshInterval(60, isPro: false), 60)
+        XCTAssertEqual(ProAccessRules.effectiveAutoRefreshInterval(0, isPro: false), 0)
+        XCTAssertEqual(ProAccessRules.effectiveAutoRefreshInterval(5, isPro: true), 5)
+        XCTAssertEqual(ProAccessRules.effectiveAutoRefreshInterval(10, isPro: true), 10)
+
+        XCTAssertEqual(ProAccessRules.effectiveAppTheme(AppTheme.dark.rawValue, isPro: false), .system)
+        XCTAssertEqual(ProAccessRules.effectiveAppTheme(AppTheme.light.rawValue, isPro: false), .system)
+        XCTAssertEqual(ProAccessRules.effectiveAppTheme(AppTheme.dark.rawValue, isPro: true), .dark)
+    }
+
+    func testProAccessRulesReadsSharedStoreAndDebugOverrides() throws {
+        let suiteName = "SoundlyTests.ProAccess.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertFalse(ProAccessRules.isProEnabled(in: defaults))
+
+        defaults.set(true, forKey: SharedStore.isProUnlockedKey)
+        XCTAssertTrue(ProAccessRules.isProEnabled(in: defaults))
+
+        defaults.set(DebugProOverride.forceFree.rawValue, forKey: SharedStore.debugProOverrideKey)
+        XCTAssertFalse(ProAccessRules.isProEnabled(in: defaults))
+
+        defaults.set(false, forKey: SharedStore.isProUnlockedKey)
+        defaults.set(DebugProOverride.forcePro.rawValue, forKey: SharedStore.debugProOverrideKey)
+        XCTAssertTrue(ProAccessRules.isProEnabled(in: defaults))
+    }
+
+    func testProAppAccountTokenIsDeterministicUUIDAndDeepLinkMatches() throws {
+        let tokenA = try XCTUnwrap(ProAccessRules.appAccountToken(forFirebaseUID: "firebase-user-123"))
+        let tokenB = try XCTUnwrap(ProAccessRules.appAccountToken(forFirebaseUID: "firebase-user-123"))
+        let tokenOther = try XCTUnwrap(ProAccessRules.appAccountToken(forFirebaseUID: "firebase-user-999"))
+
+        XCTAssertEqual(tokenA, tokenB)
+        XCTAssertNotEqual(tokenA, tokenOther)
+        XCTAssertNil(ProAccessRules.appAccountToken(forFirebaseUID: "   "))
+
+        XCTAssertTrue(ProDeepLink.isPaywallURL(ProDeepLink.paywallURL))
+        XCTAssertFalse(ProDeepLink.isPaywallURL(URL(string: "https://soundly.rozar.net")!))
+    }
+
+    @MainActor
+    func testDebugTierToggleAndLaunchArgumentsFlipBetweenFreeAndPro() throws {
+        let suiteName = "SoundlyTests.DebugToggle.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let forcedProManager = SubscriptionManager(
+            defaults: defaults,
+            launchArguments: ["-SoundlyDebugMode", "-SoundlyForcePro"],
+            startStoreKitListeners: false
+        )
+        XCTAssertTrue(forcedProManager.isPro)
+        XCTAssertTrue(forcedProManager.showDebugTierPill)
+
+        forcedProManager.toggleDebugProTier()
+        XCTAssertFalse(forcedProManager.isPro)
+        XCTAssertFalse(ProAccessRules.isProEnabled(in: defaults))
+
+        forcedProManager.toggleDebugProTier()
+        XCTAssertTrue(forcedProManager.isPro)
+        XCTAssertTrue(ProAccessRules.isProEnabled(in: defaults))
+
+        let forcedFreeManager = SubscriptionManager(
+            defaults: defaults,
+            launchArguments: ["-SoundlyForceFree"],
+            startStoreKitListeners: false
+        )
+        XCTAssertFalse(forcedFreeManager.isPro)
+        XCTAssertFalse(forcedFreeManager.showDebugTierPill)
     }
 }
 

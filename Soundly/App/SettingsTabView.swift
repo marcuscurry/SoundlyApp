@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct SettingsTabView: View {
+    @Environment(SubscriptionManager.self) private var subscriptionManager
     @Binding var selectedTransitMethodRawValue: String
 
     let selectedArrivalStopIDs: [String]
@@ -20,9 +21,46 @@ struct SettingsTabView: View {
     @AppStorage(SharedStore.autoRefreshIntervalKey, store: SharedStore.defaults) private var autoRefreshInterval = 30
     @AppStorage(SharedStore.liveActivityDismissDelayKey, store: SharedStore.defaults) private var liveActivityDismissDelay = 120
 
+    private var appearanceSelectionBinding: Binding<String> {
+        Binding(
+            get: {
+                ProAccessRules.effectiveAppTheme(appThemeRawValue, isPro: subscriptionManager.isPro).rawValue
+            },
+            set: { newValue in
+                if subscriptionManager.isPro || newValue == AppTheme.system.rawValue {
+                    appThemeRawValue = newValue
+                } else {
+                    subscriptionManager.presentPaywall(trigger: .appearance)
+                }
+            }
+        )
+    }
+
+    private var refreshSelectionBinding: Binding<Int> {
+        Binding(
+            get: {
+                ProAccessRules.effectiveAutoRefreshInterval(autoRefreshInterval, isPro: subscriptionManager.isPro)
+            },
+            set: { newValue in
+                if ProAccessRules.isRefreshIntervalAllowed(newValue, isPro: subscriptionManager.isPro) {
+                    autoRefreshInterval = newValue
+                } else {
+                    HapticFeedback.playImpact(style: .light)
+                    subscriptionManager.presentPaywall(trigger: .turboRefresh)
+                }
+            }
+        )
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
+                soundlyProBannerCard
+
+                #if DEBUG
+                debugDeveloperSection
+                #endif
+
                 appearanceAndLineHeroCard
 
                 VStack(alignment: .leading, spacing: 10) {
@@ -34,10 +72,10 @@ struct SettingsTabView: View {
                             systemImage: "clock.arrow.circlepath",
                             tint: .blue
                         ) {
-                            Picker("Auto-Refresh", selection: $autoRefreshInterval) {
+                            Picker("Auto-Refresh", selection: refreshSelectionBinding) {
                                 Text("Off").tag(0)
-                                Text("5s").tag(5)
-                                Text("10s").tag(10)
+                                Text(subscriptionManager.isPro ? "5s" : "5s (Pro)").tag(5)
+                                Text(subscriptionManager.isPro ? "10s" : "10s (Pro)").tag(10)
                                 Text("30s").tag(30)
                                 Text("60s").tag(60)
                             }
@@ -47,20 +85,43 @@ struct SettingsTabView: View {
 
                         Divider().padding(.leading, 54)
 
-                        settingsMenuRow(
-                            title: "Live Activity Dismiss",
-                            systemImage: "timer",
-                            tint: .indigo
-                        ) {
-                            Picker("Live Activity Dismiss", selection: $liveActivityDismissDelay) {
-                                Text("Immediate").tag(0)
-                                Text("1 min").tag(60)
-                                Text("2 min").tag(120)
-                                Text("5 min").tag(300)
-                                Text("10 min").tag(600)
+                        if subscriptionManager.isPro {
+                            settingsMenuRow(
+                                title: "Live Activity Dismiss",
+                                systemImage: "timer",
+                                tint: .indigo
+                            ) {
+                                Picker("Live Activity Dismiss", selection: $liveActivityDismissDelay) {
+                                    Text("Immediate").tag(0)
+                                    Text("1 min").tag(60)
+                                    Text("2 min").tag(120)
+                                    Text("5 min").tag(300)
+                                    Text("10 min").tag(600)
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.menu)
                             }
-                            .labelsHidden()
-                            .pickerStyle(.menu)
+                        } else {
+                            Button {
+                                HapticFeedback.playImpact(style: .light)
+                                subscriptionManager.presentPaywall(trigger: .liveActivity)
+                            } label: {
+                                HStack(spacing: 14) {
+                                    iconBadge(systemImage: "timer", tint: .indigo)
+                                    Text("Live Activity Dismiss")
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    ProFeatureBadge()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 12)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
 
                         Divider().padding(.leading, 54)
@@ -231,6 +292,70 @@ struct SettingsTabView: View {
         }
     }
 
+    private var soundlyProBannerCard: some View {
+        Button {
+            HapticFeedback.playImpact(style: .light)
+            subscriptionManager.presentPaywall(trigger: .settingsBanner)
+        } label: {
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle()
+                        .fill(Color.accentColor.opacity(0.18))
+                        .frame(width: 44, height: 44)
+                    Image(systemName: subscriptionManager.isPro ? "checkmark.seal.fill" : "sparkles")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.tint)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(subscriptionManager.isPro ? subscriptionManager.activePlan.displayName : "Soundly Pro")
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                        if !subscriptionManager.isPro {
+                            ProFeatureBadge()
+                        }
+                    }
+
+                    Text(
+                        subscriptionManager.isPro
+                            ? "Widgets, Live Activities, unlimited routes & Turbo Refresh unlocked."
+                            : "Unlock Home Screen widgets, Dynamic Island & unlimited routes."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                }
+
+                Spacer(minLength: 8)
+
+                Text(subscriptionManager.isPro ? "Manage" : "Upgrade")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(subscriptionManager.isPro ? Color.accentColor : Color.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .liquidGlassCapsule(
+                        tint: subscriptionManager.isPro ? Color.accentColor.opacity(0.22) : Color.accentColor,
+                        interactive: false
+                    )
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                LinearGradient(
+                    colors: [
+                        Color(.secondarySystemBackground),
+                        Color.accentColor.opacity(0.16),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: 24, style: .continuous)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
     private var appearanceAndLineHeroCard: some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 10) {
@@ -251,9 +376,15 @@ struct SettingsTabView: View {
             }
 
             VStack(alignment: .leading, spacing: 10) {
-                Label("Appearance", systemImage: "circle.lefthalf.filled")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Label("Appearance", systemImage: "circle.lefthalf.filled")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    if !subscriptionManager.isPro {
+                        ProFeatureBadge()
+                    }
+                    Spacer()
+                }
 
                 SlidingLiquidGlassPicker(
                     items: AppTheme.allCases.map { theme in
@@ -262,7 +393,7 @@ struct SettingsTabView: View {
                             value: theme.rawValue
                         )
                     },
-                    selection: $appThemeRawValue,
+                    selection: appearanceSelectionBinding,
                     height: 36
                 )
             }
@@ -280,6 +411,64 @@ struct SettingsTabView: View {
             in: RoundedRectangle(cornerRadius: 28, style: .continuous)
         )
     }
+
+    #if DEBUG
+    private var debugDeveloperSection: some View {
+        @Bindable var bindableSub = subscriptionManager
+        let directProToggle = Binding<Bool>(
+            get: { subscriptionManager.isPro },
+            set: { wantPro in
+                HapticFeedback.playImpact(style: .light)
+                subscriptionManager.debugOverride = wantPro ? .forcePro : .forceFree
+            }
+        )
+
+        return VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("Xcode Debug Mode")
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 14) {
+                    iconBadge(systemImage: "hammer.fill", tint: .purple)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Simulate Pro Tier")
+                            .font(.body.weight(.medium))
+                        Text("Active: \(subscriptionManager.isPro ? "Soundly Pro" : "Free Tier") (\(subscriptionManager.debugOverride.title))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: directProToggle)
+                        .labelsHidden()
+                }
+
+                Picker("Entitlement Source", selection: $bindableSub.debugOverride) {
+                    ForEach(DebugProOverride.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Divider()
+
+                HStack(spacing: 14) {
+                    iconBadge(systemImage: "capsule.lefthalf.filled", tint: .orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Header Quick-Toggle Pill")
+                            .font(.subheadline.weight(.medium))
+                        Text("Show 1-tap DBG: FREE / PRO button on Home & Routes")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $bindableSub.showDebugTierPill)
+                        .labelsHidden()
+                }
+            }
+            .padding(16)
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+    }
+    #endif
 
     private func sectionHeader(_ title: String) -> some View {
         Text(title)

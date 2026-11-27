@@ -1,0 +1,583 @@
+import PhotosUI
+import SwiftUI
+import UIKit
+
+struct AccountView: View {
+    @Environment(AuthManager.self) private var authManager
+    @Environment(UserProfileSyncService.self) private var profileSync
+    @Environment(SubscriptionManager.self) private var subscriptionManager
+    @AppStorage(SharedStore.profileAvatarBase64Key, store: SharedStore.defaults) private var avatarBase64 = ""
+
+    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var isProcessingPhoto = false
+    @State private var isShowingEditProfile = false
+    @State private var isShowingChangePassword = false
+    @State private var isShowingDeleteAccount = false
+
+    var body: some View {
+        ScrollView {
+            if let user = authManager.currentUser {
+                VStack(alignment: .leading, spacing: 20) {
+                    profileHeroCard(user: user)
+
+                    if let statusMessage = authManager.statusMessage {
+                        feedbackBanner(message: statusMessage, systemImage: "checkmark.circle.fill", tint: .green)
+                    } else if let errorMessage = authManager.errorMessage {
+                        feedbackBanner(message: errorMessage, systemImage: "exclamationmark.triangle.fill", tint: .red)
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        sectionHeader("Profile & Security")
+
+                        VStack(spacing: 0) {
+                            accountActionRow(
+                                title: "Edit Display Name",
+                                subtitle: user.displayName.isEmpty ? "Add a name" : user.displayName,
+                                systemImage: "person.text.rectangle"
+                            ) {
+                                authManager.clearMessages()
+                                isShowingEditProfile = true
+                            }
+
+                            if user.usesPasswordAuth {
+                                Divider().padding(.leading, 52)
+
+                                accountActionRow(
+                                    title: "Change Password",
+                                    subtitle: "Update your account password",
+                                    systemImage: "key.fill"
+                                ) {
+                                    authManager.clearMessages()
+                                    isShowingChangePassword = true
+                                }
+
+                                if !user.isEmailVerified {
+                                    Divider().padding(.leading, 52)
+
+                                    accountActionRow(
+                                        title: "Verify Email",
+                                        subtitle: "Send verification link",
+                                        systemImage: "envelope.badge"
+                                    ) {
+                                        Task {
+                                            _ = await authManager.sendEmailVerification()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        sectionHeader("Session")
+
+                        VStack(spacing: 0) {
+                            accountActionRow(
+                                title: "Sign Out",
+                                subtitle: nil,
+                                systemImage: "rectangle.portrait.and.arrow.right",
+                                tint: .red,
+                                showsChevron: false
+                            ) {
+                                profileSync.stopSync()
+                                _ = authManager.signOut()
+                            }
+
+                            Divider().padding(.leading, 52)
+
+                            accountActionRow(
+                                title: "Delete Account",
+                                subtitle: "Permanently remove account and cloud data",
+                                systemImage: "trash",
+                                tint: .red
+                            ) {
+                                authManager.clearMessages()
+                                isShowingDeleteAccount = true
+                            }
+                        }
+                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    }
+                }
+                .padding()
+                .sheet(isPresented: $isShowingEditProfile) {
+                    EditDisplayNameSheet(currentName: user.displayName)
+                }
+                .sheet(isPresented: $isShowingChangePassword) {
+                    ChangePasswordSheet()
+                }
+                .sheet(isPresented: $isShowingDeleteAccount) {
+                    DeleteAccountSheet(user: user)
+                }
+                .onChange(of: selectedPhotoItem) {
+                    guard let selectedPhotoItem else { return }
+                    Task {
+                        await loadAndSaveAvatar(from: selectedPhotoItem, user: user)
+                    }
+                }
+            }
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle("Account")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+    }
+
+    private func profileHeroCard(user: AuthUser) -> some View {
+        VStack(spacing: 18) {
+            VStack(spacing: 12) {
+                PhotosPicker(selection: $selectedPhotoItem, matching: .images, photoLibrary: .shared()) {
+                    ZStack(alignment: .bottomTrailing) {
+                        ProfileAvatarView(size: 88)
+                            .overlay {
+                                if isProcessingPhoto {
+                                    Circle()
+                                        .fill(.ultraThinMaterial)
+                                    ProgressView()
+                                }
+                            }
+
+                        ZStack {
+                            Circle()
+                                .fill(Color.accentColor)
+                                .frame(width: 28, height: 28)
+                            Image(systemName: "camera.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                        .overlay(
+                            Circle()
+                                .strokeBorder(Color(.secondarySystemBackground), lineWidth: 2)
+                        )
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Change profile photo")
+
+                if !avatarBase64.isEmpty {
+                    Button {
+                        HapticFeedback.playImpact(style: .light)
+                        avatarBase64 = ""
+                        Task {
+                            await profileSync.pushCurrentPreferences(for: user, force: true)
+                        }
+                    } label: {
+                        Text("Remove Photo")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .liquidGlassCapsule(interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                VStack(spacing: 4) {
+                    Text(user.displayName.isEmpty ? "Soundly Rider" : user.displayName)
+                        .font(.title2.bold())
+                    if !user.email.isEmpty {
+                        Text(user.email)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Button {
+                    HapticFeedback.playImpact(style: .light)
+                    subscriptionManager.presentPaywall(trigger: .accountBadge)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: subscriptionManager.isPro ? "checkmark.seal.fill" : "sparkles")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.tint)
+                        Text(subscriptionManager.isPro ? subscriptionManager.activePlan.displayName : "Free Plan · Upgrade to Pro")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .liquidGlassCapsule(tint: subscriptionManager.isPro ? .accentColor.opacity(0.20) : nil, interactive: true)
+                }
+                .buttonStyle(.plain)
+
+                LiquidGlassGroup(spacing: 8) {
+                    HStack(spacing: 6) {
+                        ForEach(user.connectedProviders) { provider in
+                            Label(provider.displayName, systemImage: provider.systemImage)
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .liquidGlassCapsule(interactive: false)
+                        }
+                    }
+                }
+            }
+
+            HStack(spacing: 10) {
+                if profileSync.syncState == .syncing {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Image(systemName: syncIconName)
+                        .foregroundStyle(syncIconColor)
+                }
+
+                Text(profileSync.syncState.summaryText)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                Button {
+                    Task {
+                        await profileSync.pushCurrentPreferences(for: user, force: true)
+                    }
+                } label: {
+                    Text("Sync Now")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .liquidGlassCapsule(interactive: true)
+                }
+                .buttonStyle(.plain)
+                .disabled(profileSync.syncState == .syncing)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .liquidGlassCapsule(interactive: false)
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity)
+        .background(
+            LinearGradient(
+                colors: [
+                    Color(.secondarySystemBackground),
+                    Color.accentColor.opacity(0.16),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            ),
+            in: RoundedRectangle(cornerRadius: 28, style: .continuous)
+        )
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 4)
+    }
+
+    private func accountActionRow(
+        title: String,
+        subtitle: String?,
+        systemImage: String,
+        tint: Color = .accentColor,
+        showsChevron: Bool = true,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(tint.opacity(0.14))
+                        .frame(width: 32, height: 32)
+                    Image(systemName: systemImage)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(tint)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(tint == .red ? .red : .primary)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Spacer()
+
+                if showsChevron {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func feedbackBanner(message: String, systemImage: String, tint: Color) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: systemImage)
+                .foregroundStyle(tint)
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(.primary)
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func loadAndSaveAvatar(from item: PhotosPickerItem, user: AuthUser) async {
+        isProcessingPhoto = true
+        defer {
+            isProcessingPhoto = false
+            selectedPhotoItem = nil
+        }
+
+        do {
+            guard let rawData = try await item.loadTransferable(type: Data.self),
+                  let compressed = AvatarImageHelper.makeCompressedBase64(from: rawData) else {
+                authManager.errorMessage = "Couldn't process the selected image."
+                return
+            }
+            avatarBase64 = compressed
+            HapticFeedback.playNotification(type: .success)
+            await profileSync.pushCurrentPreferences(for: user, force: true)
+        } catch {
+            authManager.errorMessage = "Couldn't load photo: \(error.localizedDescription)"
+        }
+    }
+
+    private var syncIconName: String {
+        switch profileSync.syncState {
+        case .idle, .syncing:
+            return "icloud"
+        case .synced:
+            return "checkmark.icloud.fill"
+        case .error:
+            return "exclamationmark.icloud.fill"
+        }
+    }
+
+    private var syncIconColor: Color {
+        switch profileSync.syncState {
+        case .idle, .syncing:
+            return .secondary
+        case .synced:
+            return .green
+        case .error:
+            return .orange
+        }
+    }
+}
+
+private struct EditDisplayNameSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(AuthManager.self) private var authManager
+    @Environment(UserProfileSyncService.self) private var profileSync
+
+    @State private var displayName: String
+
+    init(currentName: String) {
+        _displayName = State(initialValue: currentName)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Display Name") {
+                    TextField("Your name", text: $displayName)
+                        .textContentType(.name)
+                }
+
+                if let errorMessage = authManager.errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("Edit Profile")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        Task {
+                            let updated = await authManager.updateDisplayName(displayName)
+                            if updated, let user = authManager.currentUser {
+                                await profileSync.pushCurrentPreferences(for: user, force: true)
+                                dismiss()
+                            }
+                        }
+                    }
+                    .disabled(authManager.isSubmitting)
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+private struct ChangePasswordSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(AuthManager.self) private var authManager
+
+    @State private var currentPassword = ""
+    @State private var newPassword = ""
+    @State private var confirmPassword = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Current Password") {
+                    SecureField("Current password", text: $currentPassword)
+                        .textContentType(.password)
+                }
+
+                Section {
+                    SecureField("New password (8+ characters)", text: $newPassword)
+                        .textContentType(.newPassword)
+                    SecureField("Confirm new password", text: $confirmPassword)
+                        .textContentType(.newPassword)
+                } header: {
+                    Text("New Password")
+                }
+
+                if let errorMessage = authManager.errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("Change Password")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        authManager.clearMessages()
+                        dismiss()
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Update") {
+                        Task {
+                            let updated = await authManager.updatePassword(
+                                currentPassword: currentPassword,
+                                newPassword: newPassword,
+                                confirmPassword: confirmPassword
+                            )
+                            if updated {
+                                dismiss()
+                            }
+                        }
+                    }
+                    .disabled(authManager.isSubmitting)
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+private struct DeleteAccountSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(AuthManager.self) private var authManager
+    @Environment(UserProfileSyncService.self) private var profileSync
+
+    let user: AuthUser
+    @State private var currentPassword = ""
+
+    private var canSubmitDeletion: Bool {
+        if user.usesPasswordAuth {
+            return !currentPassword.isEmpty && !authManager.isSubmitting
+        }
+        return !authManager.isSubmitting
+    }
+
+    private var confirmationButtonTitle: String {
+        if user.usesPasswordAuth {
+            return "Permanently Delete Account"
+        }
+        if user.usesAppleAuth {
+            return "Confirm with Apple & Delete Account"
+        }
+        if user.usesGoogleAuth {
+            return "Confirm with Google & Delete Account"
+        }
+        return "Permanently Delete Account"
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("Deleting your account permanently removes your Soundly login and deletes your synced station, routes, and preferences from Google Cloud.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+
+                if user.usesPasswordAuth {
+                    Section("Confirm Password") {
+                        SecureField("Enter your password to confirm", text: $currentPassword)
+                            .textContentType(.password)
+                    }
+                } else {
+                    Section("Security Confirmation") {
+                        Text("You'll be asked to confirm with \(user.providerSummary) before your account is permanently deleted.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if let errorMessage = authManager.errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .foregroundStyle(.red)
+                    }
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        Task {
+                            let deleted = await authManager.deleteAccount(currentPassword: currentPassword) {
+                                try await profileSync.deleteUserDocument(uid: user.uid)
+                            }
+                            if deleted {
+                                dismiss()
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if authManager.isSubmitting {
+                                ProgressView()
+                            } else {
+                                Text(confirmationButtonTitle)
+                                    .fontWeight(.semibold)
+                            }
+                            Spacer()
+                        }
+                    }
+                    .disabled(!canSubmitDeletion)
+                }
+            }
+            .navigationTitle("Delete Account")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        authManager.clearMessages()
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
