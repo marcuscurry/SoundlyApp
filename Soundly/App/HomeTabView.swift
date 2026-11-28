@@ -52,6 +52,7 @@ struct HomeTabView: View {
     @AppStorage(SharedStore.autoRefreshIntervalKey, store: SharedStore.defaults) private var autoRefreshInterval = 30
     @State private var isAlertsExpanded = false
     @State private var isProfilePillExpanded = false
+    @State private var isShowingStationPicker = false
     @State private var headerDestination: HomeHeaderDestination?
 
     var body: some View {
@@ -59,25 +60,29 @@ struct HomeTabView: View {
             VStack(spacing: 0) {
                 homeTopHeader
 
-                Group {
+                ZStack {
                     // The selectedArrivalStopIDs array is empty until the user chooses a station.
                     if selectedArrivalStopIDs.isEmpty {
                         landingPage
                     } else {
                         arrivalsList
                     }
-                }
-                .simultaneousGesture(
-                    TapGesture().onEnded {
-                        if isProfilePillExpanded {
-                            withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
-                                isProfilePillExpanded = false
+
+                    if isProfilePillExpanded {
+                        Color.black.opacity(0.001)
+                            .ignoresSafeArea()
+                            .onTapGesture {
+                                withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
+                                    isProfilePillExpanded = false
+                                }
                             }
-                        }
                     }
-                )
+                }
             }
             .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(isPresented: $isShowingStationPicker) {
+                StationPickerView()
+            }
             .navigationDestination(item: $headerDestination) { destination in
                 switch destination {
                 case .account:
@@ -193,7 +198,10 @@ struct HomeTabView: View {
             VStack(alignment: .leading, spacing: 24) {
                 NearbyLineWindowCard(
                     preview: nearbyLinePreview,
-                    message: nearbyLinePreviewMessage
+                    message: nearbyLinePreviewMessage,
+                    onChangeStation: {
+                        isShowingStationPicker = true
+                    }
                 )
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -301,30 +309,89 @@ struct HomeTabView: View {
         }
     }
 
+    private var nearestDetectedStation: TransitStationPair? {
+        guard isShowingNearestQuickStart else { return nil }
+        return quickStartStations.first
+    }
+
     private var arrivalsList: some View {
         List {
-            Section {
-                NavigationLink {
-                    StationPickerView()
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(selectedStationDisplayName)
-                            .font(.headline)
-                        if selectedStationPair == nil {
-                            Text("Stop ID: \(selectedStopID)")
-                                .font(.subheadline)
+            if let nearestStation = nearestDetectedStation {
+                let isAlreadySelected = selectedStationPair?.id == nearestStation.id
+                let distanceLabel: String? = (nearbyLinePreview?.isDemoShowcase == false && nearbyLinePreview?.station.id == nearestStation.id)
+                    ? nearbyLinePreview?.distanceText
+                    : nil
+
+                Section {
+                    Button {
+                        guard !isAlreadySelected else { return }
+                        HapticFeedback.playImpact(style: .medium)
+                        onSelectStation(nearestStation)
+                    } label: {
+                        HStack(spacing: 10) {
+                            ZStack {
+                                Circle()
+                                    .fill(Color.accentColor.opacity(0.15))
+                                    .frame(width: 32, height: 32)
+                                Image(systemName: "location.fill")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.tint)
+                            }
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 5) {
+                                    Text("NEAREST STATION")
+                                        .font(.system(size: 10, weight: .heavy, design: .rounded))
+                                        .foregroundStyle(.secondary)
+                                    if let distanceLabel {
+                                        Text("· \(distanceLabel)")
+                                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+
+                                Text(nearestStation.name)
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                            }
+
+                            Spacer(minLength: 6)
+
+                            if isAlreadySelected {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.caption2.weight(.bold))
+                                    Text("Selected")
+                                        .font(.caption.weight(.semibold))
+                                }
                                 .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color.primary.opacity(0.06), in: Capsule())
+                            } else {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                        .font(.caption2.weight(.bold))
+                                    Text("Select")
+                                        .font(.caption.weight(.bold))
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .liquidGlassCapsule(tint: .accentColor, interactive: true)
+                            }
                         }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .liquidGlassCard(cornerRadius: 20)
                     }
+                    .buttonStyle(.plain)
+                    .disabled(isAlreadySelected)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                    .listRowBackground(Color.clear)
                 }
-            } header: {
-                Text("Selected Station")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-                    .padding(.bottom, -8)
             }
-            .listRowBackground(Color.clear)
 
             Section {
                 // Show a summary of arrivals for the selected station, or keep nearby preview when none selected.
@@ -339,14 +406,20 @@ struct HomeTabView: View {
                             southboundArrivals: Array(southbound),
                             distanceMeters: nil
                         ),
-                        message: nil
+                        message: nil,
+                        onChangeStation: {
+                            isShowingStationPicker = true
+                        }
                     )
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     .listRowBackground(Color.clear)
                 } else {
                     NearbyLineWindowCard(
                         preview: nearbyLinePreview?.isDemoShowcase == true ? nil : nearbyLinePreview,
-                        message: nearbyLinePreviewMessage
+                        message: nearbyLinePreviewMessage,
+                        onChangeStation: {
+                            isShowingStationPicker = true
+                        }
                     )
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     .listRowBackground(Color.clear)
@@ -406,21 +479,38 @@ struct HomeTabView: View {
                 }
             } else {
                 ForEach(groupedArrivalSections) { arrivalSection in
+                    let visibleArrivals = Array(arrivalSection.arrivals.prefix(visibleArrivalLimit).enumerated())
                     Section {
-                        ArrivalManifestSection(
-                            arrivalSection: arrivalSection,
-                            stationName: selectedStationDisplayName,
-                            trackedArrivalID: $trackedArrivalID
-                        )
-                        .opacity(isShowingStaleArrivals ? 0.6 : 1.0)
+                        ForEach(visibleArrivals, id: \.offset) { _, arrival in
+                            let isWatching = trackedArrivalID == arrival.id && subscriptionManager.isPro
+                            ArrivalManifestRow(
+                                arrival: arrival,
+                                isWatching: isWatching
+                            )
+                            .opacity(isShowingStaleArrivals ? 0.6 : 1.0)
+                            .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+                            .listRowBackground(Color.clear)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                Button {
+                                    toggleWatchArrival(arrival)
+                                } label: {
+                                    if isWatching {
+                                        Label("Stop", systemImage: "bell.slash.fill")
+                                    } else if subscriptionManager.isPro {
+                                        Label("Watch", systemImage: "bell.badge.fill")
+                                    } else {
+                                        Label("Watch (Pro)", systemImage: "lock.fill")
+                                    }
+                                }
+                                .tint(isWatching ? .orange : .accentColor)
+                            }
+                        }
                     } header: {
                         ArrivalManifestHeader(
                             title: arrivalSection.title,
-                            count: min(arrivalSection.arrivals.count, visibleArrivalLimit)
+                            count: visibleArrivals.count
                         )
                     }
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
                 }
             }
 
@@ -491,8 +581,10 @@ struct HomeTabView: View {
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
         }
+        .contentMargins(.top, 4, for: .scrollContent)
         .scrollContentBackground(.hidden)
         .background(Color.clear)
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: isShowingNearestQuickStart)
         .overlay {
             if isLoading && !arrivals.isEmpty {
                 // If we already have data, keep it visible and show a small overlay while refreshing.
@@ -503,6 +595,22 @@ struct HomeTabView: View {
         }
         .refreshable {
             await onLoadArrivals(true)
+        }
+    }
+
+    private func toggleWatchArrival(_ arrival: Arrival) {
+        guard subscriptionManager.isPro else {
+            HapticFeedback.playImpact(style: .light)
+            subscriptionManager.presentPaywall(trigger: .liveActivity)
+            return
+        }
+        HapticFeedback.playNotification(type: .success)
+        if trackedArrivalID == arrival.id {
+            LiveActivityManager.shared.stopAllActivities()
+            trackedArrivalID = nil
+        } else {
+            LiveActivityManager.shared.startActivity(for: arrival, stationName: selectedStationDisplayName)
+            trackedArrivalID = arrival.id
         }
     }
 }
@@ -549,6 +657,7 @@ private struct NearbyLineWindowCard: View {
     let preview: NearbyLinePreview?
     let message: String?
     var selectedStopID: String? = nil
+    var onChangeStation: (() -> Void)? = nil
 
     private var isLine2OnlyStation: Bool {
         guard let station = preview?.station else { return false }
@@ -610,6 +719,24 @@ private struct NearbyLineWindowCard: View {
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .background(.ultraThinMaterial, in: Capsule())
+                        } else if let onChangeStation {
+                            Button {
+                                HapticFeedback.playImpact(style: .light)
+                                onChangeStation()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "mappin.and.ellipse")
+                                        .font(.caption2.weight(.bold))
+                                    Text("Change")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .liquidGlassCapsule(interactive: true)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Change selected station")
                         }
                     }
 
@@ -827,47 +954,29 @@ private struct ArrivalManifestHeader: View {
     }
 }
 
-private struct ArrivalManifestSection: View {
-    let arrivalSection: ArrivalSection
-    let stationName: String
-    @Binding var trackedArrivalID: String?
-
-    private var visibleArrivals: ArraySlice<Arrival> {
-        arrivalSection.arrivals.prefix(visibleArrivalLimit)
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            // Transit feeds can contain duplicate-looking arrivals with the same route,
-            // headsign, and time. Include the visible row index so SwiftUI gets unique IDs.
-            ForEach(Array(visibleArrivals.enumerated()), id: \.offset) { index, arrival in
-                ArrivalManifestRow(
-                    arrival: arrival,
-                    stationName: stationName,
-                    trackedArrivalID: $trackedArrivalID
-                )
-                .padding(.horizontal, 16)
-
-                if index < visibleArrivals.count - 1 {
-                    Divider()
-                        .padding(.leading, 16)
-                }
-            }
-        }
-        .background(Color.clear)
-    }
-}
-
 private struct ArrivalManifestRow: View {
-    @Environment(SubscriptionManager.self) private var subscriptionManager
     let arrival: Arrival
-    let stationName: String
-    @Binding var trackedArrivalID: String?
+    let isWatching: Bool
 
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
             VStack(alignment: .leading, spacing: 5) {
-                lineBadge
+                HStack(spacing: 6) {
+                    lineBadge
+
+                    if isWatching {
+                        HStack(spacing: 3) {
+                            Image(systemName: "bell.badge.fill")
+                                .font(.system(size: 9, weight: .bold))
+                            Text("WATCHING")
+                                .font(.system(size: 9, weight: .heavy, design: .rounded))
+                        }
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                    }
+                }
 
                 Text("To \(arrival.tripHeadsign)")
                     .font(.headline)
@@ -901,41 +1010,8 @@ private struct ArrivalManifestRow: View {
                     .contentTransition(.numericText())
                     .animation(.smooth(duration: 0.25), value: arrival.clockTimeText)
             }
-
-            Button {
-                guard subscriptionManager.isPro else {
-                    HapticFeedback.playImpact(style: .light)
-                    subscriptionManager.presentPaywall(trigger: .liveActivity)
-                    return
-                }
-                HapticFeedback.playNotification(type: .success)
-                if trackedArrivalID == arrival.id {
-                    LiveActivityManager.shared.stopAllActivities()
-                    trackedArrivalID = nil
-                } else {
-                    LiveActivityManager.shared.startActivity(for: arrival, stationName: stationName)
-                    trackedArrivalID = arrival.id
-                }
-            } label: {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: trackedArrivalID == arrival.id && subscriptionManager.isPro ? "bell.badge.fill" : "bell")
-                        .font(.title3)
-                        .foregroundStyle(trackedArrivalID == arrival.id && subscriptionManager.isPro ? Color.accentColor : Color.secondary)
-                        .frame(width: 44, height: 44)
-
-                    if !subscriptionManager.isPro {
-                        Image(systemName: "lock.fill")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.tint)
-                            .padding(4)
-                            .background(Color(.secondarySystemBackground), in: Circle())
-                            .offset(x: -4, y: 4)
-                    }
-                }
-            }
-            .buttonStyle(.plain)
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
     }
 
     private var lineBadge: some View {

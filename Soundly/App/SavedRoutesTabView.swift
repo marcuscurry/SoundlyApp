@@ -2,6 +2,20 @@ import SwiftUI
 import UIKit
 
 struct SavedRoutesTabView: View {
+    private enum EditorDestination: Identifiable, Hashable {
+        case add
+        case edit(SavedRoute)
+
+        var id: String {
+            switch self {
+            case .add:
+                return "add-route"
+            case .edit(let route):
+                return "edit-\(route.id)"
+            }
+        }
+    }
+
     @Environment(SubscriptionManager.self) private var subscriptionManager
 
     let savedRoutes: [SavedRoute]
@@ -13,6 +27,8 @@ struct SavedRoutesTabView: View {
     let onDeleteRoute: (String) -> Void
     let onRefresh: () async -> Void
 
+    @State private var editorDestination: EditorDestination?
+
     private var partitioned: (active: [SavedRoute], locked: [SavedRoute]) {
         ProAccessRules.partitionedRoutes(savedRoutes, isPro: subscriptionManager.isPro)
     }
@@ -21,312 +37,283 @@ struct SavedRoutesTabView: View {
         ProAccessRules.canAddSavedRoute(currentCount: savedRoutes.count, isPro: subscriptionManager.isPro)
     }
 
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    if savedRoutes.isEmpty {
-                        emptyRoutesHeroCard
-                    } else {
-                        if !subscriptionManager.isPro {
-                            HStack {
-                                Text("\(min(savedRoutes.count, ProAccessRules.freeSavedRouteLimit)) of \(ProAccessRules.freeSavedRouteLimit) free routes active")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Button {
-                                    subscriptionManager.presentPaywall(trigger: .savedRoutesLimit)
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Text("Unlimited")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(.tint)
-                                        ProFeatureBadge()
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(.horizontal, 4)
-                        }
-
-                        VStack(spacing: 14) {
-                            ForEach(partitioned.active) { route in
-                                NavigationLink {
-                                    SavedRouteEditorView(
-                                        route: route,
-                                        onSave: onSave,
-                                        onDelete: {
-                                            onDeleteRoute(route.id)
-                                        }
-                                    )
-                                } label: {
-                                    SavedRouteCard(
-                                        route: route,
-                                        displaySymbol: ProAccessRules.effectiveRouteSymbol(route.symbol, isPro: subscriptionManager.isPro),
-                                        estimate: savedRouteEstimates[route.id],
-                                        errorMessage: savedRouteErrors[route.id],
-                                        isLoading: isLoadingSavedRouteEstimates
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                                .contextMenu {
-                                    Button(role: .destructive) {
-                                        onDeleteRoute(route.id)
-                                    } label: {
-                                        Label("Delete Route", systemImage: "trash")
-                                    }
-                                }
-                            }
-                        }
-
-                        if !partitioned.locked.isEmpty {
-                            VStack(alignment: .leading, spacing: 12) {
-                                HStack(spacing: 8) {
-                                    Text("Saved with Soundly Pro")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                    ProFeatureBadge()
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 4)
-
-                                ForEach(partitioned.locked) { route in
-                                    Button {
-                                        HapticFeedback.playImpact(style: .light)
-                                        subscriptionManager.presentPaywall(trigger: .savedRoutesLimit)
-                                    } label: {
-                                        LockedSavedRouteCard(route: route)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .contextMenu {
-                                        Button(role: .destructive) {
-                                            onDeleteRoute(route.id)
-                                        } label: {
-                                            Label("Delete Route", systemImage: "trash")
-                                        }
-                                    }
-                                }
-                            }
-                            .padding(.top, 4)
-                        }
-
-                        if canAddAnotherRoute {
-                            NavigationLink {
-                                SavedRouteEditorView(onSave: onSave)
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "plus")
-                                        .font(.subheadline.weight(.bold))
-                                    Text("Add Route")
-                                        .font(.subheadline.weight(.semibold))
-                                }
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 46)
-                                .liquidGlassCapsule(tint: .accentColor, interactive: true)
-                            }
-                            .buttonStyle(.plain)
-                            .padding(.top, 4)
-                        } else {
-                            Button {
-                                HapticFeedback.playImpact(style: .light)
-                                subscriptionManager.presentPaywall(trigger: .savedRoutesLimit)
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "lock.fill")
-                                        .font(.subheadline.weight(.bold))
-                                    Text("Add Unlimited Routes")
-                                        .font(.subheadline.weight(.semibold))
-                                    Text("PRO")
-                                        .font(.system(size: 10, weight: .heavy, design: .rounded))
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(.white.opacity(0.24), in: Capsule())
-                                }
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 46)
-                                .liquidGlassCapsule(tint: .accentColor, interactive: true)
-                            }
-                            .buttonStyle(.plain)
-                            .padding(.top, 4)
-                        }
-                    }
-                }
-                .padding()
-            }
-            .background(Color(.systemGroupedBackground))
-            .navigationTitle("Saved Routes")
-            .refreshable {
-                await onRefresh()
-            }
-            .toolbar {
-                #if DEBUG
-                if subscriptionManager.showDebugTierPill {
-                    ToolbarItem(placement: .topBarLeading) {
-                        DebugTierQuickTogglePill()
-                    }
-                }
-                #endif
-                if !savedRoutes.isEmpty {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            Task {
-                                await onRefresh()
-                            }
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                        .accessibilityLabel("Refresh route estimates")
-                    }
-                }
-            }
-        }
+    private var showDebugControls: Bool {
+        #if DEBUG
+        return subscriptionManager.showDebugTierPill
+        #else
+        return false
+        #endif
     }
 
-    private var emptyRoutesHeroCard: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            ZStack {
-                Circle()
-                    .fill(Color.accentColor.opacity(0.16))
-                    .frame(width: 54, height: 54)
-                Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(.tint)
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Door-to-door Link estimates.")
-                    .font(.title2.bold())
-                Text("Pin your frequent 1 Line or 2 Line trips — like Home to Westlake or UW to SeaTac — to see live wait plus ride time in one glance.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-
-            NavigationLink {
-                SavedRouteEditorView(onSave: onSave)
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "plus")
-                        .font(.subheadline.weight(.bold))
-                    Text("Add Your First Route")
-                        .font(.subheadline.weight(.semibold))
-                }
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .frame(height: 46)
-                .liquidGlassCapsule(tint: .accentColor, interactive: true)
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(24)
-        .background(
-            LinearGradient(
-                colors: [
-                    Color(.secondarySystemBackground),
-                    Color.accentColor.opacity(0.15),
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            ),
-            in: RoundedRectangle(cornerRadius: 28, style: .continuous)
+    private var sharedContext: SavedRoutesSharedContext {
+        SavedRoutesSharedContext(
+            savedRoutes: savedRoutes,
+            activeRoutes: partitioned.active,
+            lockedRoutes: partitioned.locked,
+            canAddAnotherRoute: canAddAnotherRoute,
+            isPro: subscriptionManager.isPro,
+            showDebugControls: showDebugControls,
+            estimates: savedRouteEstimates,
+            errors: savedRouteErrors,
+            isLoadingEstimates: isLoadingSavedRouteEstimates,
+            displaySymbol: { route in
+                ProAccessRules.effectiveRouteSymbol(route.symbol, isPro: subscriptionManager.isPro)
+            },
+            onSelectEdit: { route in
+                editorDestination = .edit(route)
+            },
+            onSwapDirection: { route in
+                onSave(route.reversedDirection())
+            },
+            onSelectAdd: {
+                editorDestination = .add
+            },
+            onDeleteRoute: onDeleteRoute,
+            onPresentPaywall: {
+                subscriptionManager.presentPaywall(trigger: .savedRoutesLimit)
+            },
+            onRefresh: onRefresh
         )
+    }
+
+    var body: some View {
+        NavigationStack {
+            SavedRoutesMapCarouselDesign(context: sharedContext)
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(item: $editorDestination) { destination in
+                    switch destination {
+                    case .add:
+                        SavedRouteEditorView(onSave: onSave)
+                    case .edit(let route):
+                        SavedRouteEditorView(
+                            route: route,
+                            onSave: onSave,
+                            onDelete: {
+                                onDeleteRoute(route.id)
+                            }
+                        )
+                    }
+                }
+        }
     }
 }
 
-private struct SavedRouteCard: View {
+struct SavedRouteCard: View {
     let route: SavedRoute
     let displaySymbol: SavedRouteSymbol
     let estimate: SavedRouteEstimate?
     let errorMessage: String?
     let isLoading: Bool
+    var isSelectedHighlight: Bool = false
+    let onTapCard: () -> Void
+    let onEdit: () -> Void
+    let onSwapDirection: () -> Void
+
+    @State private var isShowingFollowingArrivals = false
+    @State private var swapIconRotation: Double = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(Color.accentColor.opacity(0.14))
-                        .frame(width: 42, height: 42)
-                    SavedRouteSymbolView(symbol: displaySymbol)
+        VStack(alignment: .leading, spacing: 12) {
+            // Top micro-row: Top-left Edit + Swap buttons + Line badge + Direction
+            HStack(spacing: 6) {
+                Button {
+                    HapticFeedback.playImpact(style: .light)
+                    onEdit()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 10, weight: .bold))
+                        Text("Edit")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.primary.opacity(0.07), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Edit \(route.title)")
+
+                Button {
+                    HapticFeedback.playImpact(style: .medium)
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                        swapIconRotation += 180
+                    }
+                    onSwapDirection()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.left.arrow.right")
+                            .font(.system(size: 10, weight: .bold))
+                            .rotationEffect(.degrees(swapIconRotation))
+                        Text("Swap")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.primary.opacity(0.07), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Swap direction for \(route.title)")
+
+                Text(route.transitMethod.rawValue)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(routeLineColor, in: Capsule())
+
+                if let directionTitle = route.plan?.directionTitle {
+                    Text(directionTitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .contentTransition(.interpolate)
+                        .animation(.smooth(duration: 0.28), value: directionTitle)
                 }
 
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        Text(route.transitMethod.rawValue)
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(routeLineColor, in: Capsule())
+                Spacer(minLength: 4)
+            }
 
-                        if let directionTitle = route.plan?.directionTitle {
-                            Text(directionTitle)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
+            // Tappable main summary area (selects route for map/trip planning without swallowing inner buttons)
+            Button(action: onTapCard) {
+                HStack(alignment: .center, spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(routeLineColor.opacity(0.15))
+                            .frame(width: 42, height: 42)
+                        SavedRouteSymbolView(symbol: displaySymbol)
                     }
 
-                    Text(route.title)
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(route.title)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .contentTransition(.interpolate)
+                            .animation(.smooth(duration: 0.28), value: route.title)
 
-                    if SavedRoute.normalizedName(route.name) != nil {
                         Text(route.defaultTitle)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                            .contentTransition(.interpolate)
+                            .animation(.smooth(duration: 0.28), value: route.defaultTitle)
                     }
+
+                    Spacer(minLength: 8)
+
+                    estimatePill
                 }
-
-                Spacer(minLength: 8)
-
-                estimatePill
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
 
+            // Live arrival capsule + dropdown chevron for following arrivals
             HStack {
-                if let estimate {
-                    Label(estimate.detailText, systemImage: "tram.fill")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text("Next at \(estimate.arrival.clockTimeText)")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                } else if let errorMessage {
-                    Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                    Spacer()
-                } else if isLoading {
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("Updating live estimate...")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                Button(action: onTapCard) {
+                    HStack {
+                        if let estimate {
+                            Label(estimate.detailText, systemImage: "tram.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .contentTransition(.numericText())
+                                .animation(.smooth(duration: 0.28), value: estimate.detailText)
+                            Spacer()
+                            Text("Next at \(estimate.arrival.clockTimeText)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .contentTransition(.numericText())
+                                .animation(.smooth(duration: 0.28), value: estimate.arrival.clockTimeText)
+                        } else if let errorMessage {
+                            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                            Spacer()
+                        } else if isLoading {
+                            HStack(spacing: 6) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("Updating live estimate...")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        } else {
+                            Text("Tap to view upcoming trains on map")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                        }
                     }
-                    Spacer()
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if let estimate, estimate.upcomingArrivals.count > 1 {
+                    Button {
+                        HapticFeedback.playImpact(style: .light)
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            isShowingFollowingArrivals.toggle()
+                        }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(isShowingFollowingArrivals ? 180 : 0))
+                            .padding(6)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isShowingFollowingArrivals ? "Hide following arrivals" : "Show following arrivals")
                 }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
             .liquidGlassCapsule(interactive: false)
+
+            if isShowingFollowingArrivals,
+               let estimate,
+               estimate.upcomingArrivals.count > 1 {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(estimate.upcomingArrivals.dropFirst().enumerated()), id: \.offset) { _, following in
+                        HStack {
+                            Text(route.plan?.directionTitle ?? route.transitMethod.rawValue)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer()
+                            Text("\(following.minutesUntilArrival) min · \(following.clockTimeText)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Color(.tertiarySystemBackground).opacity(0.8), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
         }
-        .padding(18)
+        .padding(16)
         .background(
             LinearGradient(
                 colors: [
                     Color(.secondarySystemBackground),
-                    routeLineColor.opacity(0.10),
+                    routeLineColor.opacity(isSelectedHighlight ? 0.15 : 0.08),
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             ),
             in: RoundedRectangle(cornerRadius: 24, style: .continuous)
         )
+        .overlay {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(
+                    isSelectedHighlight ? routeLineColor.opacity(0.65) : Color.primary.opacity(0.06),
+                    lineWidth: isSelectedHighlight ? 1.5 : 1
+                )
+        }
     }
 
     @ViewBuilder
@@ -355,18 +342,11 @@ private struct SavedRouteCard: View {
     }
 
     private var routeLineColor: Color {
-        switch route.transitMethod {
-        case .line1:
-            return Color(red: 0.18, green: 0.58, blue: 0.16)
-        case .line2:
-            return Color(red: 0.0, green: 0.52, blue: 0.78)
-        case .allRail:
-            return Color.accentColor
-        }
+        SeattleTransitMapCanvas.lineColor(for: route.transitMethod)
     }
 }
 
-private struct LockedSavedRouteCard: View {
+struct LockedSavedRouteCard: View {
     let route: SavedRoute
 
     var body: some View {
@@ -553,9 +533,9 @@ private struct SavedRouteEditorView: View {
         .sheet(item: $activeStationPickerRole) { role in
             RouteStationSelectionSheet(
                 title: role == .origin ? "Origin Station" : "Destination Station",
-                transitMethod: transitMethod,
-                stations: role == .origin ? stations : destinationStations,
+                transitMethod: $transitMethod,
                 selectedStationID: role == .origin ? originStationID : destinationStationID,
+                excludedStationID: role == .destination ? originStationID : nil,
                 excludedStationName: role == .destination ? originStation?.name : nil
             ) { chosenStation in
                 switch role {
@@ -1027,18 +1007,41 @@ private struct RouteStationSelectionSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let title: String
-    let transitMethod: TransitMethod
-    let stations: [TransitStationPair]
+    @Binding var transitMethod: TransitMethod
     let selectedStationID: String
+    let excludedStationID: String?
     let excludedStationName: String?
     let onSelect: (TransitStationPair) -> Void
 
     @State private var searchText = ""
 
+    private var stations: [TransitStationPair] {
+        let all = TransitStation.stationPairs(for: transitMethod)
+        if let excludedStationID {
+            return all.filter { $0.id != excludedStationID }
+        }
+        return all
+    }
+
     private var filteredStations: [TransitStationPair] {
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return stations }
         return stations.filter { $0.name.localizedCaseInsensitiveContains(trimmed) }
+    }
+
+    private var linePickerItems: [SlidingLiquidGlassPicker<TransitMethod>.Item] {
+        [
+            .init(
+                title: TransitMethod.line1.rawValue,
+                value: .line1,
+                tint: Color(red: 0.18, green: 0.62, blue: 0.16).opacity(0.28)
+            ),
+            .init(
+                title: TransitMethod.line2.rawValue,
+                value: .line2,
+                tint: Color(red: 0.0, green: 0.56, blue: 0.84).opacity(0.28)
+            ),
+        ]
     }
 
     private var routeLineColor: Color {
@@ -1056,6 +1059,11 @@ private struct RouteStationSelectionSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    SlidingLiquidGlassPicker(
+                        items: linePickerItems,
+                        selection: $transitMethod
+                    )
+
                     HStack(spacing: 8) {
                         Text(transitMethod.rawValue)
                             .font(.caption2.weight(.bold))
@@ -1212,7 +1220,7 @@ private struct SavedRouteSymbolOption: View {
     }
 }
 
-private struct SavedRouteSymbolView: View {
+struct SavedRouteSymbolView: View {
     let symbol: SavedRouteSymbol
 
     var body: some View {

@@ -685,7 +685,8 @@ final class SoundlyTests: XCTestCase {
         XCTAssertTrue(ProAccessRules.canAddSavedRoute(currentCount: 0, isPro: false))
         XCTAssertTrue(ProAccessRules.canAddSavedRoute(currentCount: 1, isPro: false))
         XCTAssertFalse(ProAccessRules.canAddSavedRoute(currentCount: 2, isPro: false))
-        XCTAssertTrue(ProAccessRules.canAddSavedRoute(currentCount: 10, isPro: true))
+        XCTAssertTrue(ProAccessRules.canAddSavedRoute(currentCount: 9, isPro: true))
+        XCTAssertFalse(ProAccessRules.canAddSavedRoute(currentCount: 10, isPro: true))
 
         let freePartition = ProAccessRules.partitionedRoutes(routes, isPro: false)
         XCTAssertEqual(freePartition.active.map(\.id), ["route-1", "route-2"])
@@ -696,6 +697,25 @@ final class SoundlyTests: XCTestCase {
         let proPartition = ProAccessRules.partitionedRoutes(routes, isPro: true)
         XCTAssertEqual(proPartition.active.count, 4)
         XCTAssertTrue(proPartition.locked.isEmpty)
+
+        let twelveRoutes = (1...12).map { index in
+            SavedRoute(
+                id: "pro-\(index)",
+                name: "Route \(index)",
+                transitMethod: .line1,
+                originStationID: "Roosevelt Station",
+                destinationStationID: "Westlake Station"
+            )
+        }
+        let cappedProPartition = ProAccessRules.partitionedRoutes(twelveRoutes, isPro: true)
+        XCTAssertEqual(cappedProPartition.active.count, 10)
+        XCTAssertTrue(cappedProPartition.locked.isEmpty)
+
+        let swapped = routes[0].reversedDirection()
+        XCTAssertEqual(swapped.id, routes[0].id)
+        XCTAssertEqual(swapped.name, routes[0].name)
+        XCTAssertEqual(swapped.originStationID, "Westlake Station")
+        XCTAssertEqual(swapped.destinationStationID, "Roosevelt Station")
     }
 
     func testProAccessRulesClampsSymbolsRefreshAndThemeOnFree() throws {

@@ -159,7 +159,6 @@ enum PaywallEntryTrigger: String, Identifiable, Equatable, Sendable {
     case customRouteIcons
     case turboRefresh
     case appearance
-    case manualStopID
     case widgetDeepLink
     case settingsBanner
     case accountBadge
@@ -178,8 +177,6 @@ enum PaywallEntryTrigger: String, Identifiable, Equatable, Sendable {
             return "bolt.clock.fill"
         case .appearance:
             return "circle.lefthalf.filled"
-        case .manualStopID:
-            return "number.circle.fill"
         case .widgetDeepLink:
             return "square.grid.2x2.fill"
         case .settingsBanner, .accountBadge:
@@ -192,15 +189,13 @@ enum PaywallEntryTrigger: String, Identifiable, Equatable, Sendable {
         case .liveActivity:
             return "Live Activities & Dynamic Island"
         case .savedRoutesLimit:
-            return "Save Unlimited Link Routes"
+            return "Save Up to 10 Link Routes"
         case .customRouteIcons:
             return "Custom Route Icons & Emojis"
         case .turboRefresh:
             return "5s & 10s Turbo Refresh"
         case .appearance:
             return "Custom Light & Dark Themes"
-        case .manualStopID:
-            return "Advanced OneBusAway Stop IDs"
         case .widgetDeepLink:
             return "Home Screen Transit Widgets"
         case .settingsBanner, .accountBadge:
@@ -213,19 +208,17 @@ enum PaywallEntryTrigger: String, Identifiable, Equatable, Sendable {
         case .liveActivity:
             return "Pin real-time Link countdowns directly to your Lock Screen and Dynamic Island until you board."
         case .savedRoutesLimit:
-            return "Free includes 2 saved routes. Go Pro to pin every trip—airport runs, Eastside transfers, and weekend stops."
+            return "Free includes 2 saved routes. Go Pro to pin up to 10 trips—airport runs, Eastside transfers, and weekend stops."
         case .customRouteIcons:
             return "Personalize every saved route card with preset badges or your own custom emojis."
         case .turboRefresh:
             return "Keep platform countdowns hyper-current when sprinting for a departing train."
         case .appearance:
             return "Lock Soundly into crisp Light or OLED-friendly Dark mode independent of your system setting."
-        case .manualStopID:
-            return "Track custom OneBusAway stop IDs alongside bundled 1 Line and 2 Line stations."
         case .widgetDeepLink:
             return "Check northbound and southbound trains right from your Home Screen without opening the app."
         case .settingsBanner, .accountBadge:
-            return "Built for daily Puget Sound commuters—unlock widgets, Dynamic Island countdowns, unlimited routes, and faster refreshes."
+            return "Built for daily Puget Sound commuters—unlock widgets, Dynamic Island countdowns, up to 10 saved routes, and faster refreshes."
         }
     }
 }
@@ -240,6 +233,7 @@ enum ProDeepLink {
 
 enum ProAccessRules {
     nonisolated static let freeSavedRouteLimit = 2
+    nonisolated static let proSavedRouteLimit = 10
     nonisolated static let freeAllowedRefreshIntervals: Set<Int> = [0, 30, 60]
     nonisolated static let fallbackRefreshInterval = 30
     nonisolated private static let appAccountNamespace = "net.rozar.soundly.firebase-uid.v1:"
@@ -262,14 +256,18 @@ enum ProAccessRules {
     }
 
     nonisolated static func canAddSavedRoute(currentCount: Int, isPro: Bool) -> Bool {
-        isPro || currentCount < freeSavedRouteLimit
+        let limit = isPro ? proSavedRouteLimit : freeSavedRouteLimit
+        return currentCount < limit
     }
 
     nonisolated static func partitionedRoutes(
         _ routes: [SavedRoute],
         isPro: Bool
     ) -> (active: [SavedRoute], locked: [SavedRoute]) {
-        guard !isPro, routes.count > freeSavedRouteLimit else {
+        if isPro {
+            return (Array(routes.prefix(proSavedRouteLimit)), [])
+        }
+        guard routes.count > freeSavedRouteLimit else {
             return (routes, [])
         }
         let active = Array(routes.prefix(freeSavedRouteLimit))

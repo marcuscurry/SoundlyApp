@@ -459,19 +459,28 @@ struct ContentView: View {
             for await (routeID, plan, result) in group {
                 switch result {
                 case .success(let arrivals):
-                    guard let arrival = arrivals.first(where: { $0.routeDirection == plan.direction }) ?? arrivals.first else {
+                    let matchingArrivals = arrivals.filter { $0.routeDirection == plan.direction }
+                    let orderedArrivals = matchingArrivals.isEmpty ? arrivals : matchingArrivals
+                    guard let arrival = orderedArrivals.first else {
                         nextErrors[routeID] = "No matching trains are posted in the next hour."
                         continue
                     }
-                    nextEstimates[routeID] = plan.estimate(using: arrival)
+                    nextEstimates[routeID] = plan.estimate(
+                        using: arrival,
+                        upcomingArrivals: Array(orderedArrivals.prefix(5))
+                    )
                 case .failure(let error):
                     nextErrors[routeID] = error.localizedDescription
                 }
             }
         }
 
-        savedRouteEstimates = nextEstimates
-        savedRouteErrors = nextErrors
+        guard !Task.isCancelled else { return }
+
+        withAnimation(.smooth(duration: 0.30)) {
+            savedRouteEstimates = nextEstimates
+            savedRouteErrors = nextErrors
+        }
     }
 
     private var isLocationAvailableForPreview: Bool {
@@ -676,10 +685,34 @@ struct ContentView: View {
 
     /// Inserts new routes or replaces an existing route with the same ID.
     private func saveRoute(_ route: SavedRoute) {
-        HapticFeedback.playNotification(type: .success)
         if let index = savedRoutes.firstIndex(where: { $0.id == route.id }) {
-            savedRoutes[index] = route
+            let previous = savedRoutes[index]
+            let isPureDirectionSwap =
+                previous.originStationID == route.destinationStationID &&
+                previous.destinationStationID == route.originStationID &&
+                previous.transitMethod == route.transitMethod
+
+            if !isPureDirectionSwap && (
+                previous.originStationID != route.originStationID ||
+                previous.destinationStationID != route.destinationStationID ||
+                previous.transitMethod != route.transitMethod
+            ) {
+                savedRouteEstimates.removeValue(forKey: route.id)
+            }
+            savedRouteErrors.removeValue(forKey: route.id)
+
+            HapticFeedback.playNotification(type: .success)
+            withAnimation(.smooth(duration: 0.30)) {
+                savedRoutes[index] = route
+            }
         } else {
+            guard ProAccessRules.canAddSavedRoute(
+                currentCount: savedRoutes.count,
+                isPro: subscriptionManager.isPro
+            ) else {
+                return
+            }
+            HapticFeedback.playNotification(type: .success)
             savedRoutes.append(route)
         }
 

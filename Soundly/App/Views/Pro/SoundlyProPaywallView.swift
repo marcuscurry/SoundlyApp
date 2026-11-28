@@ -90,8 +90,8 @@ struct SoundlyProPaywallView: View {
         ),
         FeatureRowItem(
             id: "routes",
-            title: "Unlimited Routes & Custom Icons",
-            subtitle: "Save 3+ door-to-door Link trips with preset badges and emojis.",
+            title: "Up to 10 Routes & Custom Icons",
+            subtitle: "Save up to 10 door-to-door Link trips with preset badges and emojis.",
             systemImage: "point.topleft.down.curvedto.point.bottomright.up",
             tint: .green
         ),
@@ -104,9 +104,9 @@ struct SoundlyProPaywallView: View {
         ),
         FeatureRowItem(
             id: "power",
-            title: "Custom Themes & Manual Stop IDs",
-            subtitle: "Light/Dark appearance overrides and custom OneBusAway stop tracking.",
-            systemImage: "slider.horizontal.3",
+            title: "Custom Light & Dark Themes",
+            subtitle: "Lock Soundly into crisp Light or OLED-friendly Dark appearance overrides.",
+            systemImage: "circle.lefthalf.filled",
             tint: .teal
         ),
     ]

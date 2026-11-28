@@ -79,6 +79,18 @@ struct SavedRoute: Identifiable, Codable, Hashable {
         SavedRoutePlan(route: self)
     }
 
+    /// Returns a copy of this route with origin and destination stations swapped.
+    func reversedDirection() -> SavedRoute {
+        SavedRoute(
+            id: id,
+            name: name,
+            symbol: symbol,
+            transitMethod: transitMethod,
+            originStationID: destinationStationID,
+            destinationStationID: originStationID
+        )
+    }
+
     /// Turns the AppStorage string back into route models.
     static func decodeList(from rawValue: String) -> [SavedRoute] {
         // Stored routes live as JSON in UserDefaults because AppStorage works with strings.
@@ -232,9 +244,10 @@ struct SavedRoutePlan: Hashable {
     }
 
     /// Combines the selected next train with the route's ride-time estimate.
-    nonisolated func estimate(using arrival: Arrival) -> SavedRouteEstimate {
+    nonisolated func estimate(using arrival: Arrival, upcomingArrivals: [Arrival] = []) -> SavedRouteEstimate {
         SavedRouteEstimate(
             arrival: arrival,
+            upcomingArrivals: upcomingArrivals.isEmpty ? [arrival] : upcomingArrivals,
             rideMinutes: rideMinutes,
             generatedAt: .now
         )
@@ -320,11 +333,26 @@ struct SavedRouteEstimate: Hashable {
     // The next train selected from live arrivals.
     let arrival: Arrival
 
+    // Upcoming trains in the same direction (including the next train).
+    let upcomingArrivals: [Arrival]
+
     // The estimated onboard time between origin and destination.
     let rideMinutes: Int
 
     // Timestamp for when this estimate object was created.
     let generatedAt: Date
+
+    nonisolated init(
+        arrival: Arrival,
+        upcomingArrivals: [Arrival] = [],
+        rideMinutes: Int,
+        generatedAt: Date
+    ) {
+        self.arrival = arrival
+        self.upcomingArrivals = upcomingArrivals.isEmpty ? [arrival] : upcomingArrivals
+        self.rideMinutes = rideMinutes
+        self.generatedAt = generatedAt
+    }
 
     /// Minutes until the train reaches the route's origin station.
     var waitMinutes: Int {
