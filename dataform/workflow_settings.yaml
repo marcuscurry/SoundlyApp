@@ -1,0 +1,5 @@
+defaultProject: soundly-prod-515523
+defaultLocation: us-west1
+defaultDataset: soundly_transit_usw1
+defaultAssertionDataset: soundly_transit_usw1
+dataformCoreVersion: 3.0.0

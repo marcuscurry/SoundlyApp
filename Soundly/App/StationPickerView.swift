@@ -12,6 +12,7 @@ import WidgetKit
 
 struct StationPickerView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(UserProfileSyncService.self) private var profileSync
     @AppStorage(SharedStore.selectedStopIDKey, store: SharedStore.defaults) private var selectedStopID = ""
     @AppStorage(SharedStore.selectedStopNameKey, store: SharedStore.defaults) private var selectedStopName = ""
     @AppStorage(SharedStore.selectedStationIDKey, store: SharedStore.defaults) private var selectedStationID = ""
@@ -30,6 +31,13 @@ struct StationPickerView: View {
         return stations.filter { $0.name.localizedCaseInsensitiveContains(searchText) }
     }
 
+    private var recentStations: [TransitStationPair] {
+        guard searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return []
+        }
+        return SharedStore.recentStationIDs().compactMap { TransitStation.stationPair(id: $0) }
+    }
+
     var body: some View {
         List {
             Section("Line") {
@@ -39,6 +47,27 @@ struct StationPickerView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+            }
+
+            if !recentStations.isEmpty {
+                Section("Recent") {
+                    ForEach(recentStations) { station in
+                        Button {
+                            let resolvedMethod = preferredMethod(for: station)
+                            saveSelection(station, method: resolvedMethod)
+                        } label: {
+                            HStack {
+                                Label(station.name, systemImage: "clock.arrow.circlepath")
+                                Spacer()
+                                if selectedStationID == station.id {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(.tint)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
 
             Section(stationListMethod.stationListTitle) {
@@ -86,6 +115,16 @@ struct StationPickerView: View {
         }
     }
 
+    private func preferredMethod(for station: TransitStationPair) -> TransitMethod {
+        if station.isOnLine2 && !station.isOnLine1 {
+            return .line2
+        }
+        if station.isOnLine1 && !station.isOnLine2 {
+            return .line1
+        }
+        return stationListMethod
+    }
+
     private func saveSelection(_ station: TransitStationPair, method: TransitMethod) {
         HapticFeedback.playNotification(type: .success)
         selectedStationID = station.id
@@ -94,6 +133,8 @@ struct StationPickerView: View {
         selectedNorthboundStopID = station.northboundStop.stopID
         selectedSouthboundStopID = station.southboundStop.stopID
         selectedTransitMethodRawValue = method.rawValue
+        SharedStore.recordRecentStationID(station.id)
+        profileSync.noteLocalPreferenceMutation()
         AppAnalytics.logStationSelected(
             stationID: station.id,
             stationName: station.name,

@@ -1,8 +1,15 @@
+import gzip
+import json
 import sys
 import types
 import unittest
+from datetime import datetime, timezone
+from unittest.mock import MagicMock, patch
 
-sys.modules.setdefault("requests", types.SimpleNamespace(get=None, RequestException=Exception))
+try:
+    import requests  # noqa: F401
+except ImportError:
+    sys.modules["requests"] = types.SimpleNamespace(get=None, RequestException=Exception)
 
 import collector
 
@@ -49,6 +56,7 @@ PAYLOAD = {
             ],
             "stops": [{"id": "40_B", "name": "Roosevelt"}],
             "routes": [{"id": "40_100479", "shortName": "1 Line"}],
+            "situations": [{"id": "40_alert_1", "severity": "warning"}],
         },
     },
 }
@@ -67,7 +75,6 @@ class ParseObservationsTests(unittest.TestCase):
         self.assertEqual(row["stop_name"], "Roosevelt")
         self.assertEqual(row["headsign"], "Lynnwood City Center")
         self.assertEqual(row["schedule_deviation_seconds"], -47)
-        # 50850s after service-date midnight = 14:07:30 Pacific = 22:07:30 UTC; 47s early.
         self.assertEqual(row["scheduled_arrival"], "2026-11-22T22:07:30+00:00")
         self.assertEqual(row["predicted_arrival"], "2026-11-22T22:06:43+00:00")
         self.assertEqual(row["observed_at"], "2026-11-22T23:18:22.603000+00:00")
@@ -78,6 +85,60 @@ class ParseObservationsTests(unittest.TestCase):
 
     def test_empty_payload(self):
         self.assertEqual(collector.parse_observations({"data": {"list": [], "references": {}}}), [])
+
+
+class BronzeIngestionTests(unittest.TestCase):
+    def setUp(self):
+        collector._infra_ready = False
+
+    def test_default_polls_both_1_line_and_2_line(self):
+        with patch.dict(collector.os.environ, {}, clear=True):
+            self.assertEqual(collector.configured_route_ids(), ["40_100479", "40_2LINE"])
+
+    def test_deterministic_batch_id_is_idempotent_within_same_minute(self):
+        b1 = collector.compute_batch_id(1795389480, "40_100479")
+        b2 = collector.compute_batch_id(1795389480, "40_100479")
+        b3 = collector.compute_batch_id(1795389480, "40_2LINE")
+        self.assertEqual(b1, b2)
+        self.assertNotEqual(b1, b3)
+
+    def test_persist_bronze_batch_writes_gzipped_ndjson_and_runs_atomic_bq_load(self):
+        fake_bq = MagicMock()
+        fake_bq.project = "soundly-prod-515523"
+        fake_storage = MagicMock()
+        fake_bucket = MagicMock()
+        fake_blob = MagicMock()
+        fake_storage.bucket.return_value = fake_bucket
+        fake_bucket.blob.return_value = fake_blob
+
+        ingested_dt = datetime(2026, 11, 22, 23, 18, 25, tzinfo=timezone.utc)
+        collector._infra_ready = True
+        summary = collector.persist_bronze_batch(
+            {"40_100479": PAYLOAD, "40_2LINE": PAYLOAD},
+            ingested_at_dt=ingested_dt,
+            bq_client=fake_bq,
+            storage_client=fake_storage,
+        )
+
+        self.assertEqual(summary["batches"], 2)
+        self.assertEqual(summary["trips"], 6)
+        self.assertTrue(
+            summary["gcs_uri"].startswith(
+                "gs://soundly-prod-515523-transit-bronze/oba_trips/dt=2026-11-22/hr=15/"
+            )
+        )
+
+        # Verify GCS received valid gzipped NDJSON containing unmodified raw_payload & situations.
+        uploaded_bytes = fake_blob.upload_from_string.call_args.args[0]
+        lines = gzip.decompress(uploaded_bytes).decode("utf-8").strip().splitlines()
+        self.assertEqual(len(lines), 2)
+        first_record = json.loads(lines[0])
+        self.assertEqual(first_record["situation_count"], 1)
+        self.assertEqual(first_record["raw_payload"]["currentTime"], 1795389502603)
+
+        # Verify atomic BigQuery load job waited on `.result()`.
+        fake_bq.load_table_from_uri.assert_called_once()
+        fake_bq.load_table_from_uri.return_value.result.assert_called_once()
 
 
 if __name__ == "__main__":

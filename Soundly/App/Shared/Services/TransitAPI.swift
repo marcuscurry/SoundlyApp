@@ -51,13 +51,32 @@ struct TransitAPI {
         self.configuration = configuration
     }
 
-    func fetchArrivals(stopID: String, method: TransitMethod) async throws -> [Arrival] {
-        let (arrivals, _) = try await fetchArrivalsAndAlerts(stopID: stopID, method: method)
+    func fetchArrivals(
+        stopID: String,
+        method: TransitMethod,
+        minutesBefore: Int = 2,
+        minutesAfter: Int = 60
+    ) async throws -> [Arrival] {
+        let (arrivals, _) = try await fetchArrivalsAndAlerts(
+            stopID: stopID,
+            method: method,
+            minutesBefore: minutesBefore,
+            minutesAfter: minutesAfter
+        )
         return arrivals
     }
 
-    func fetchArrivalsAndAlerts(stopID: String, method: TransitMethod) async throws -> (arrivals: [Arrival], alerts: [TransitAlert]) {
-        let url = try requestURL(for: stopID)
+    func fetchArrivalsAndAlerts(
+        stopID: String,
+        method: TransitMethod,
+        minutesBefore: Int = 2,
+        minutesAfter: Int = 60
+    ) async throws -> (arrivals: [Arrival], alerts: [TransitAlert]) {
+        let url = try requestURL(
+            for: stopID,
+            minutesBefore: minutesBefore,
+            minutesAfter: minutesAfter
+        )
         
         var lastError: Error?
         let maxAttempts = 3
@@ -96,10 +115,10 @@ struct TransitAPI {
                     )
                     let alerts = decodedResponse.data.references?.situations ?? []
                     return (arrivals, alerts)
-                } catch let decodingError {
+                } catch {
                     #if DEBUG
                     if let jsonString = String(data: data, encoding: .utf8) {
-                        NSLog("🚨 Failed to decode Transit API response: %@", "\(decodingError)")
+                        NSLog("🚨 Failed to decode Transit API response: %@", "\(error)")
                         NSLog("Raw JSON response: %@", jsonString)
                     }
                     #endif
@@ -118,6 +137,9 @@ struct TransitAPI {
                     throw TransitAPIError.invalidResponse
                 }
             } catch {
+                if Self.isCancellationError(error) || Task.isCancelled {
+                    throw CancellationError()
+                }
                 lastError = error
                 if attempt < maxAttempts {
                     #if DEBUG
@@ -131,29 +153,57 @@ struct TransitAPI {
         throw lastError ?? TransitAPIError.serviceUnavailable
     }
 
+    static func isCancellationError(_ error: Error) -> Bool {
+        if error is CancellationError {
+            return true
+        }
+        if let urlError = error as? URLError, urlError.code == .cancelled {
+            return true
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+            return true
+        }
+        if nsError.domain == "Swift.CancellationError" {
+            return true
+        }
+        return false
+    }
+
     static func sanitizedArrivals(_ arrivals: [Arrival], method: TransitMethod, now: Date = .now) -> [Arrival] {
         var seenArrivalKeys: Set<String> = []
-        let nowMs = Int64(now.timeIntervalSince1970 * 1_000)
 
         return arrivals
             .filter { method.matches(routeShortName: $0.routeLabel) }
-            .filter { $0.effectiveArrivalTimeMs >= nowMs }
+            .filter { $0.shouldDisplayOnArrivalBoard(at: now) }
             .sorted { $0.effectiveArrivalTimeMs < $1.effectiveArrivalTimeMs }
             .filter { arrival in
                 // OneBusAway can return duplicate entries for the same route/headsign/time.
                 // Keep the first sorted copy so SwiftUI and users see one row per train time.
-                let key = "\(arrival.routeLabel)|\(arrival.tripHeadsign)|\(arrival.effectiveArrivalTimeMs)"
+                let key: String
+                if let tripID = arrival.tripID, !tripID.isEmpty {
+                    key = "\(arrival.routeLabel)|\(tripID)|\(arrival.scheduledArrivalTimeMs)"
+                } else {
+                    key = "\(arrival.routeLabel)|\(arrival.tripHeadsign)|\(arrival.effectiveArrivalTimeMs)"
+                }
                 return seenArrivalKeys.insert(key).inserted
             }
     }
 
-    func requestURL(for stopID: String) throws -> URL {
+    func requestURL(
+        for stopID: String,
+        minutesBefore: Int = 2,
+        minutesAfter: Int = 60
+    ) throws -> URL {
+        let clampedBefore = max(0, minutesBefore)
+        let clampedAfter = min(max(15, minutesAfter), 240)
+
         if let proxyURL = configuration.proxyBaseURL,
            var components = URLComponents(string: proxyURL) {
             components.queryItems = (components.queryItems ?? []) + [
                 URLQueryItem(name: "stopId", value: stopID),
-                URLQueryItem(name: "minutesBefore", value: "0"),
-                URLQueryItem(name: "minutesAfter", value: "60"),
+                URLQueryItem(name: "minutesBefore", value: "\(clampedBefore)"),
+                URLQueryItem(name: "minutesAfter", value: "\(clampedAfter)"),
             ]
 
             if let url = components.url {
@@ -169,8 +219,8 @@ struct TransitAPI {
             components.path = "/api/where/arrivals-and-departures-for-stop/\(stopID).json"
             components.queryItems = [
                 URLQueryItem(name: "key", value: apiKey),
-                URLQueryItem(name: "minutesBefore", value: "0"),
-                URLQueryItem(name: "minutesAfter", value: "60"),
+                URLQueryItem(name: "minutesBefore", value: "\(clampedBefore)"),
+                URLQueryItem(name: "minutesAfter", value: "\(clampedAfter)"),
             ]
 
             if let url = components.url {

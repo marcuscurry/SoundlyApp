@@ -16,6 +16,7 @@ enum ProPurchaseOutcome: Equatable {
 @Observable
 final class SubscriptionManager {
     private(set) var products: [Product] = []
+    private(set) var introOfferEligibilityByProductID: [String: Bool] = [:]
     private(set) var storeKitPlan: ProPlanKind = .free
     private(set) var hasActiveAutoRenewingSubscription = false
     private(set) var isInBillingRetry = false
@@ -51,6 +52,7 @@ final class SubscriptionManager {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var updatesTask: Task<Void, Never>?
     @ObservationIgnored private var lastEffectiveIsPro: Bool
+    @ObservationIgnored private(set) var activeFirebaseUID: String?
 
     init(
         defaults: UserDefaults? = nil,
@@ -135,6 +137,31 @@ final class SubscriptionManager {
         products.first { $0.id == id.rawValue }
     }
 
+    func eligibleFreeTrialDuration(for id: SoundlyProProductID) -> (value: Int, unit: TrialDurationUnit)? {
+        guard introOfferEligibilityByProductID[id.rawValue] == true,
+              let storeProduct = product(for: id),
+              let intro = storeProduct.subscription?.introductoryOffer,
+              intro.paymentMode == .freeTrial else {
+            return nil
+        }
+
+        let totalValue = max(1, intro.period.value * max(1, intro.periodCount))
+        let unit: TrialDurationUnit
+        switch intro.period.unit {
+        case .day:
+            unit = .day
+        case .week:
+            unit = .week
+        case .month:
+            unit = .month
+        case .year:
+            unit = .year
+        @unknown default:
+            unit = .month
+        }
+        return (totalValue, unit)
+    }
+
     func clearMessages() {
         statusMessage = nil
         errorMessage = nil
@@ -171,6 +198,7 @@ final class SubscriptionManager {
                 let rightRank = SoundlyProProductID(rawValue: rhs.id)?.sortRank ?? 99
                 return leftRank < rightRank
             }
+            await refreshIntroOfferEligibility()
         } catch {
             // Keep silent during background bootstrap; surface only when user interacts if still empty.
             if force {
@@ -265,16 +293,40 @@ final class SubscriptionManager {
         }
     }
 
+    func setActiveUser(uid: String?) {
+        let trimmed = uid?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
+        guard activeFirebaseUID != normalized else { return }
+        activeFirebaseUID = normalized
+
+        if normalized == nil {
+            defaults.removeObject(forKey: SharedStore.isProUnlockedKey)
+            handleEffectiveEntitlementChange()
+        } else {
+            Task { [weak self] in
+                await self?.refreshEntitlements()
+            }
+        }
+    }
+
     func refreshEntitlements() async {
         var hasLifetime = false
         var bestSubscriptionPlan: ProPlanKind = .free
         var latestExpiration: Date?
         let now = Date()
+        let expectedAccountToken = ProAccessRules.appAccountToken(forFirebaseUID: activeFirebaseUID)
 
         for await result in Transaction.currentEntitlements {
             guard case .verified(let transaction) = result else { continue }
             guard transaction.revocationDate == nil else { continue }
             guard let knownProduct = SoundlyProProductID(rawValue: transaction.productID) else { continue }
+
+            // Prevent cross-account entitlement leakage when a purchase was explicitly tagged to another UID.
+            if let txToken = transaction.appAccountToken,
+               let expectedAccountToken,
+               txToken != expectedAccountToken {
+                continue
+            }
 
             switch knownProduct {
             case .lifetime:
@@ -325,8 +377,28 @@ final class SubscriptionManager {
         isInBillingRetry = billingRetry
         gracePeriodExpirationDate = graceExpiration
 
-        defaults.set(resolvedPlan.isPro, forKey: SharedStore.isProUnlockedKey)
+        if SharedStore.hasActiveSignedInUser(in: defaults) || activeFirebaseUID != nil {
+            defaults.set(resolvedPlan.isPro, forKey: SharedStore.isProUnlockedKey)
+        } else {
+            defaults.removeObject(forKey: SharedStore.isProUnlockedKey)
+        }
         handleEffectiveEntitlementChange()
+        await refreshIntroOfferEligibility()
+    }
+
+    func refreshIntroOfferEligibility() async {
+        guard !products.isEmpty else { return }
+        var updated: [String: Bool] = [:]
+        for storeProduct in products {
+            if let subscription = storeProduct.subscription,
+               let intro = subscription.introductoryOffer,
+               intro.paymentMode == .freeTrial {
+                updated[storeProduct.id] = await subscription.isEligibleForIntroOffer
+            } else {
+                updated[storeProduct.id] = false
+            }
+        }
+        introOfferEligibilityByProductID = updated
     }
 
     private func handleEffectiveEntitlementChange() {

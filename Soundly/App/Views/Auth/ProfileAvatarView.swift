@@ -3,16 +3,17 @@ import UIKit
 
 struct ProfileAvatarView: View {
     @Environment(AuthManager.self) private var authManager
-    @AppStorage(SharedStore.profileAvatarBase64Key, store: SharedStore.defaults) private var avatarBase64 = ""
+    @Environment(UserProfileSyncService.self) private var profileSync
 
     let size: CGFloat
 
     var body: some View {
         ZStack {
-            if let customImage = AvatarImageHelper.decodeImage(from: avatarBase64) {
+            if let customImage = AvatarImageHelper.decodeImage(from: profileSync.currentAvatarBase64) {
                 Image(uiImage: customImage)
                     .resizable()
                     .scaledToFill()
+                    .id(profileSync.currentAvatarBase64.hashValue)
             } else if let remoteURL = authManager.currentUser?.photoURL {
                 AsyncImage(url: remoteURL) { phase in
                     switch phase {

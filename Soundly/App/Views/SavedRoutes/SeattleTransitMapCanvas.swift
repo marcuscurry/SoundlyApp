@@ -277,13 +277,7 @@ struct SeattleTransitMapCanvas: View {
         .onAppear {
             updateCamera(animated: false)
         }
-        .onChange(of: route?.id) {
-            updateCamera(animated: true)
-        }
-        .onChange(of: route?.originStationID) {
-            updateCamera(animated: true)
-        }
-        .onChange(of: route?.destinationStationID) {
+        .onChange(of: route) {
             updateCamera(animated: true)
         }
         .onChange(of: Int(bottomSafePadding / 24)) {

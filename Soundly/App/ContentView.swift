@@ -14,6 +14,7 @@ import WidgetKit
 private let summaryArrivalLimit = 3
 private let savedRouteRefreshNanoseconds: UInt64 = 60 * 1_000_000_000
 private let demoPreviewCacheTTL: TimeInterval = 45
+private let widgetAutoReloadMinInterval: TimeInterval = 120
 
 // `View` is the basic building block of SwiftUI screens.
 // This root view does not draw much UI itself. Instead, it owns shared app state
@@ -22,6 +23,8 @@ struct ContentView: View {
     @Environment(AuthManager.self) private var authManager
     @Environment(UserProfileSyncService.self) private var profileSync
     @Environment(SubscriptionManager.self) private var subscriptionManager
+    @Environment(\.scenePhase) private var scenePhase
+    private var tipStore = OnboardingTipStore.shared
 
     // `@AppStorage` connects a Swift property to UserDefaults.
     // When the value changes here, SwiftUI writes it to storage automatically.
@@ -31,14 +34,13 @@ struct ContentView: View {
     @AppStorage(SharedStore.selectedStationIDKey, store: SharedStore.defaults) private var selectedStationID = ""
     @AppStorage(SharedStore.selectedNorthboundStopIDKey, store: SharedStore.defaults) private var selectedNorthboundStopID = ""
     @AppStorage(SharedStore.selectedSouthboundStopIDKey, store: SharedStore.defaults) private var selectedSouthboundStopID = ""
-    @AppStorage(SharedStore.selectedTransitMethodKey, store: SharedStore.defaults) private var selectedTransitMethodRawValue = TransitMethod.line1.rawValue
+    @AppStorage(SharedStore.selectedTransitMethodKey, store: SharedStore.defaults) private var storedTransitMethodRawValue = TransitMethod.line1.rawValue
     @AppStorage(SharedStore.savedRoutesKey, store: SharedStore.defaults) private var savedRoutesRawValue = "[]"
     @AppStorage(SharedStore.appThemeKey, store: SharedStore.defaults) private var appThemeRawValue = AppTheme.system.rawValue
-    @AppStorage(SharedStore.hapticsEnabledKey, store: SharedStore.defaults) private var hapticsEnabled = true
     @AppStorage(SharedStore.distanceUnitKey, store: SharedStore.defaults) private var distanceUnit = "miles"
+    @AppStorage(SharedStore.departureAlertLeadMinutesKey, store: SharedStore.defaults) private var departureAlertLeadMinutes = SharedStore.defaultDepartureLeadMinutes
     @AppStorage(SharedStore.autoRefreshIntervalKey, store: SharedStore.defaults) private var autoRefreshInterval = 30
     @AppStorage(SharedStore.liveActivityDismissDelayKey, store: SharedStore.defaults) private var liveActivityDismissDelay = 120
-    @AppStorage(SharedStore.profileAvatarBase64Key, store: SharedStore.defaults) private var profileAvatarBase64 = ""
 
     // `@StateObject` is used when this view creates and owns a reference-type object.
     // SwiftUI keeps the same UserLocationStore alive while ContentView redraws.
@@ -47,9 +49,15 @@ struct ContentView: View {
     // `@State` is local, view-owned state. Updating it causes SwiftUI to redraw
     // the parts of the UI that read the value.
     @State private var selectedTab: AppTab = .transit
+    @State private var selectedTransitMethodRawValue: String =
+        SharedStore.defaults.string(forKey: SharedStore.selectedTransitMethodKey) ?? TransitMethod.line1.rawValue
 
-    // Live arrivals shown on the Home tab for the currently selected station.
-    @State private var arrivals: [Arrival] = []
+    // All Link arrivals (1 Line + 2 Line) fetched once for the selected station;
+    // switching between 1 Line, 2 Line, and All filters this array in memory in 0ms.
+    @State private var stationArrivals: [Arrival] = []
+    @State private var arrivalsLoadGeneration: UInt64 = 0
+    @State private var arrivalsLoadedKey: String = ""
+    @State private var lastWidgetReloadAt: Date = .distantPast
     
     // Active service and holiday alerts for the selected station
     @State private var activeAlerts: [TransitAlert] = []
@@ -66,6 +74,7 @@ struct ContentView: View {
 
     // Loading flags drive ProgressViews and help the UI explain what is happening.
     @State private var isLoadingSavedRouteEstimates = false
+    @State private var savedRouteEstimateGeneration: UInt64 = 0
     @State private var isLoading = false
 
     // `String?` means "optional String": it can either hold text or be nil.
@@ -95,6 +104,17 @@ struct ContentView: View {
 
         // Some enum cases may exist for internal use; productionMethods is the UI-safe list.
         return TransitMethod.productionMethods.contains(method) ? method : .line1
+    }
+
+    /// Synchronous binding that writes both in-memory `@State` and `SharedStore.defaults` in the same
+    /// stack frame, preventing async `UserDefaults` KVO or Firestore echoes from reverting rapid taps.
+    private var transitMethodSelectionBinding: Binding<String> {
+        Binding(
+            get: { selectedTransitMethodRawValue },
+            set: { newValue in
+                setSelectedTransitMethod(newValue)
+            }
+        )
     }
 
     private var selectedStationPair: TransitStationPair? {
@@ -127,6 +147,30 @@ struct ContentView: View {
         return selectedStopID.isEmpty ? [] : [selectedStopID]
     }
 
+    /// Filters the loaded station arrivals in memory so switching 1 Line / 2 Line / All is instantaneous.
+    private var arrivals: [Arrival] {
+        guard selectedMethod != .allRail else {
+            return stationArrivals
+        }
+        return stationArrivals.filter { selectedMethod.matches(routeShortName: $0.routeLabel) }
+    }
+
+    private var quickStartStations: [TransitStationPair] {
+        TransitStation.quickStartStationPairs(
+            isLocationAuthorized: locationStore.isAuthorized,
+            userLocation: locationStore.location
+        )
+    }
+
+    private var nearestStationDistanceMeters: CLLocationDistance? {
+        guard locationStore.isAuthorized,
+              let location = locationStore.location,
+              let nearest = quickStartStations.first else {
+            return nil
+        }
+        return nearest.distance(from: location)
+    }
+
     private var selectedStationDisplayName: String {
         // Prefer the friendly station-pair name when possible.
         if let selectedStationPair {
@@ -148,9 +192,8 @@ struct ContentView: View {
                 selectedStationDisplayName: selectedStationDisplayName,
                 selectedStopID: selectedStopID,
 
-                // `$selectedTransitMethodRawValue` passes a Binding, not just a value.
-                // That lets Home update the selected method through its Picker.
-                selectedTransitMethodRawValue: $selectedTransitMethodRawValue,
+                // `transitMethodSelectionBinding` updates `@State` and `SharedStore.defaults` atomically.
+                selectedTransitMethodRawValue: transitMethodSelectionBinding,
                 selectedMethod: selectedMethod,
                 arrivals: arrivals,
                 activeAlerts: activeAlerts,
@@ -161,9 +204,11 @@ struct ContentView: View {
                 lastUpdatedAt: lastUpdatedAt,
                 nearbyLinePreview: nearbyLinePreview,
                 nearbyLinePreviewMessage: nearbyLinePreviewMessage,
-                quickStartStations: TransitStation.quickStartStationPairs(
-                    isLocationAuthorized: locationStore.isAuthorized,
-                    userLocation: locationStore.location
+                nearestStationDistanceMeters: nearestStationDistanceMeters,
+                quickStartStations: quickStartStations,
+                quickSwitchStations: SharedStore.quickSwitchStations(
+                    currentStationID: selectedStationPair?.id,
+                    savedRoutes: savedRoutes
                 ),
                 isShowingNearestQuickStart: locationStore.isAuthorized && locationStore.location != nil,
                 reloadKey: reloadKey,
@@ -215,25 +260,94 @@ struct ContentView: View {
             // It is a good place to repair stored values and load persisted route data.
             ensureProductionTransitMethod()
             loadSavedRoutesFromStorage()
+            if let currentPair = selectedStationPair {
+                SharedStore.recordRecentStationID(currentPair.id)
+            }
         }
         .onChange(of: selectedTransitMethodRawValue) {
-            // Whenever the stored method changes, validate it again.
             ensureProductionTransitMethod()
+            TripWatchStore.shared.reconcileHome(
+                arrivals: arrivals,
+                stationName: selectedStationDisplayName,
+                selectedMethod: selectedMethod,
+                isPro: subscriptionManager.isPro
+            )
+            reloadTransitWidget(force: true)
+        }
+        .onChange(of: storedTransitMethodRawValue) { _, newStoredValue in
+            // Accept external updates (StationPickerView, Reset Preferences, or verified remote sync),
+            // while ignoring delayed UserDefaults KVO notifications already superseded by a newer tap.
+            let authoritativeValue = SharedStore.defaults.string(forKey: SharedStore.selectedTransitMethodKey)
+                ?? TransitMethod.line1.rawValue
+            guard newStoredValue == authoritativeValue,
+                  selectedTransitMethodRawValue != authoritativeValue else {
+                return
+            }
+            selectedTransitMethodRawValue = authoritativeValue
+        }
+        .onChange(of: cloudPreferencesFingerprint) {
+            guard let uid = authManager.currentUser?.uid else { return }
+            if profileSync.isHydratedForActiveUser {
+                profileSync.noteLocalPreferenceMutation()
+            } else {
+                SharedStore.persistActiveSessionToUserScope(uid: uid)
+            }
         }
         .onChange(of: savedRoutesRawValue) {
-            // Keep in-memory routes in sync when Cloud Firestore updates savedRoutesRawValue.
+            // Keep in-memory routes in sync when Cloud Firestore or session activation updates savedRoutesRawValue.
             let decoded = SavedRoute.decodeList(from: savedRoutesRawValue)
             if decoded != savedRoutes {
                 savedRoutes = decoded
+                let active = ProAccessRules.partitionedRoutes(decoded, isPro: subscriptionManager.isPro).active
+                TripWatchStore.shared.reconcile(
+                    activeRoutes: active,
+                    estimates: savedRouteEstimates,
+                    isPro: subscriptionManager.isPro
+                )
             }
         }
-        .task(id: cloudPreferencesFingerprint) {
+        .task(id: "\(cloudPreferencesFingerprint)-\(profileSync.isHydratedForActiveUser)") {
+            guard profileSync.isHydratedForActiveUser else { return }
             try? await Task.sleep(nanoseconds: 400_000_000)
             guard !Task.isCancelled, let user = authManager.currentUser else { return }
             await profileSync.pushCurrentPreferences(for: user)
         }
-        .task(id: savedRoutesReloadKey) {
-            // `.task(id:)` reruns when the ID changes. Here, saved route edits restart live estimates.
+        .onChange(of: subscriptionManager.isPro) { _, newIsPro in
+            let active = ProAccessRules.partitionedRoutes(savedRoutes, isPro: newIsPro).active
+            TripWatchStore.shared.reconcile(
+                activeRoutes: active,
+                estimates: savedRouteEstimates,
+                isPro: newIsPro
+            )
+        }
+        .onChange(of: tipStore.pendingProQuickAction) { _, newAction in
+            guard newAction != nil else { return }
+            switch newAction {
+            case .tryDynamicIslandOnHome, .styleHomeScreenWidget:
+                selectedTab = .transit
+            case .openRoutesAndCustomIcons:
+                _ = tipStore.consumePendingProQuickAction()
+                selectedTab = .favorites
+            case .none:
+                break
+            }
+        }
+        .onChange(of: tipStore.pendingTourNavigation) { _, newRequest in
+            guard let newRequest else { return }
+            switch newRequest {
+            case .switchToSavedRoutesTab:
+                _ = tipStore.consumePendingTourNavigation()
+                selectedTab = .favorites
+            case .switchToHomeTab:
+                _ = tipStore.consumePendingTourNavigation()
+                selectedTab = .transit
+            case .openHomeStationPicker:
+                selectedTab = .transit
+            }
+        }
+        .task(id: "\(savedRoutesReloadKey)-\(scenePhase == .active)") {
+            guard scenePhase == .active else { return }
+            // `.task(id:)` reruns when routes, Pro state, or foreground phase changes.
             await refreshSavedRouteEstimatesWhileVisible()
         }
     }
@@ -248,11 +362,10 @@ struct ContentView: View {
             selectedTransitMethodRawValue,
             appThemeRawValue,
             distanceUnit,
-            String(hapticsEnabled),
+            String(departureAlertLeadMinutes),
             String(autoRefreshInterval),
             String(liveActivityDismissDelay),
             savedRoutesRawValue,
-            String(profileAvatarBase64.hashValue),
         ].joined(separator: "§")
     }
 
@@ -265,9 +378,9 @@ struct ContentView: View {
         }
     }
 
-    /// Identifies the current home-arrivals request so SwiftUI reruns the task after station/method changes.
+    /// Identifies the current home-station request so line switches swap in-memory without re-fetching.
     private var reloadKey: String {
-        "\(selectedArrivalStopIDs.joined(separator: ","))-\(selectedTransitMethodRawValue)"
+        selectedArrivalStopIDs.joined(separator: ",")
     }
 
     /// Identifies the saved-route estimate request so route edits immediately refresh travel times.
@@ -289,9 +402,21 @@ struct ContentView: View {
 
         // `filter` creates new arrays containing only arrivals that match each direction.
         let sections = [
-            ArrivalSection(title: "To Lynnwood", arrivals: arrivals.filter { $0.routeDirection == .primary }),
-            ArrivalSection(title: "To Federal Way / Downtown Redmond", arrivals: arrivals.filter { $0.routeDirection == .secondary }),
-            ArrivalSection(title: "Other Link Trips", arrivals: arrivals.filter { $0.routeDirection == .unknown }),
+            ArrivalSection(
+                title: "To Lynnwood",
+                direction: .primary,
+                arrivals: arrivals.filter { $0.routeDirection == .primary }
+            ),
+            ArrivalSection(
+                title: "To Federal Way / Downtown Redmond",
+                direction: .secondary,
+                arrivals: arrivals.filter { $0.routeDirection == .secondary }
+            ),
+            ArrivalSection(
+                title: "Other Link Trips",
+                direction: .unknown,
+                arrivals: arrivals.filter { $0.routeDirection == .unknown }
+            ),
         ]
 
         // Avoid empty section headers in the UI.
@@ -300,13 +425,10 @@ struct ContentView: View {
 
     /// Buckets location/authorization changes into a stable key for nearby-station refreshes.
     private var nearbyLineReloadKey: String {
-        // The key includes authorization state because permission changes affect whether
-        // location-based previews can load at all.
         let authorizationKey = String(locationStore.authorizationStatus.rawValue)
         let refinementKey = locationStore.isRefiningLocation ? "refining" : "ready"
-        let methodKey = selectedTransitMethodRawValue
         guard let location = locationStore.location else {
-            return "nearby-\(authorizationKey)-\(refinementKey)-\(methodKey)-none"
+            return "nearby-\(authorizationKey)-\(refinementKey)-none"
         }
 
         // Rounding coordinates into integer buckets prevents tiny GPS changes from
@@ -314,49 +436,71 @@ struct ContentView: View {
         let latitudeKey = Int(location.coordinate.latitude * 1_000)
         let longitudeKey = Int(location.coordinate.longitude * 1_000)
         let accuracyKey = Int(location.horizontalAccuracy)
-        return "nearby-\(authorizationKey)-\(refinementKey)-\(methodKey)-\(latitudeKey)-\(longitudeKey)-\(accuracyKey)"
+        return "nearby-\(authorizationKey)-\(refinementKey)-\(latitudeKey)-\(longitudeKey)-\(accuracyKey)"
     }
 
-    /// Loads arrivals for the current home station and keeps stale data visible if refresh fails.
+    /// Loads all Link arrivals (1 Line + 2 Line) for the current home station once per refresh,
+    /// allowing the line filter to swap displayed trains instantly in memory.
     @MainActor
     private func loadArrivals(showLoading: Bool = true) async {
+        arrivalsLoadGeneration &+= 1
+        let requestGen = arrivalsLoadGeneration
+        let stopIDs = selectedArrivalStopIDs
+        let targetReloadKey = reloadKey
+
         // `guard` exits early if there is no station selected.
-        guard !selectedArrivalStopIDs.isEmpty else {
-            arrivals = []
+        guard !stopIDs.isEmpty else {
+            stationArrivals = []
+            arrivalsLoadedKey = ""
             activeAlerts = []
             errorMessage = nil
             isShowingStaleArrivals = false
+            TripWatchStore.shared.reconcileHome(
+                arrivals: [],
+                stationName: "",
+                selectedMethod: selectedMethod,
+                isPro: subscriptionManager.isPro
+            )
             return
         }
 
-        // If we don't have active arrivals in memory, attempt to load from local cache first
-        if arrivals.isEmpty, let cached = loadFromCache() {
-            arrivals = cached.arrivals
+        // When switching stations, immediately swap to cached data for the new station (or clear old stop data).
+        if arrivalsLoadedKey != targetReloadKey {
+            if let cached = SharedStore.loadStationArrivalsCache(forStopIDs: stopIDs) {
+                stationArrivals = cached.arrivals
+                activeAlerts = cached.alerts
+                lastUpdatedAt = cached.timestamp
+                isShowingStaleArrivals = true
+                arrivalsLoadedKey = targetReloadKey
+            } else {
+                stationArrivals = []
+                activeAlerts = []
+                isShowingStaleArrivals = false
+                arrivalsLoadedKey = targetReloadKey
+            }
+        } else if stationArrivals.isEmpty, let cached = SharedStore.loadStationArrivalsCache(forStopIDs: stopIDs) {
+            stationArrivals = cached.arrivals
             activeAlerts = cached.alerts
             lastUpdatedAt = cached.timestamp
             isShowingStaleArrivals = true
         }
 
-        let shouldShowLoading = showLoading || arrivals.isEmpty
+        let shouldShowLoading = showLoading || stationArrivals.isEmpty
         if shouldShowLoading {
             isLoading = true
         }
-        // `defer` runs when the function exits, whether it succeeds or throws.
-        // This guarantees the loading spinner turns off.
         defer {
-            if shouldShowLoading {
+            if shouldShowLoading && arrivalsLoadGeneration == requestGen {
                 isLoading = false
             }
         }
 
         do {
-            let stopIDs = selectedArrivalStopIDs
-            let method = selectedMethod
-            // Fetch each platform concurrently, then merge the arrivals and alerts.
+            // Fetch `.allRail` once per platform so 1 Line, 2 Line, and All share the same payload.
             let (fetchedArrivals, fetchedAlerts) = try await withThrowingTaskGroup(of: (arrivals: [Arrival], alerts: [TransitAlert]).self) { group in
                 for stopID in stopIDs {
                     group.addTask {
-                        try await transitAPI.fetchArrivalsAndAlerts(stopID: stopID, method: method)
+                        try await transitAPI.fetchArrivalsAndAlerts(stopID: stopID, method: .allRail)
                     }
                 }
 
@@ -370,7 +514,22 @@ struct ContentView: View {
                 return (combinedArrivals, combinedAlerts)
             }
 
-            arrivals = fetchedArrivals.sorted { $0.effectiveArrivalDate < $1.effectiveArrivalDate }
+            // Strict Generation & Key Guard: Never let a slower previous station's fetch overwrite a newer station.
+            guard !Task.isCancelled,
+                  arrivalsLoadGeneration == requestGen,
+                  reloadKey == targetReloadKey else {
+                return
+            }
+
+            let sortedArrivals = fetchedArrivals.sorted { $0.effectiveArrivalDate < $1.effectiveArrivalDate }
+            stationArrivals = sortedArrivals
+            arrivalsLoadedKey = targetReloadKey
+            TripWatchStore.shared.reconcileHome(
+                arrivals: arrivals,
+                stationName: selectedStationDisplayName,
+                selectedMethod: selectedMethod,
+                isPro: subscriptionManager.isPro
+            )
 
             // De-duplicate alerts by their ID
             var uniqueAlerts: [TransitAlert] = []
@@ -383,15 +542,28 @@ struct ContentView: View {
             }
             activeAlerts = uniqueAlerts
 
-            // A successful refresh clears error/stale state and records when data changed.
+            // A successful refresh clears error/stale state and shares the fresh station snapshot with TransitWidget.
             errorMessage = nil
             isShowingStaleArrivals = false
-            lastUpdatedAt = .now
-            saveToCache(arrivals: arrivals, alerts: activeAlerts)
-            reloadTransitWidget()
+            let now = Date.now
+            lastUpdatedAt = now
+            SharedStore.saveStationArrivalsCache(
+                stopIDs: stopIDs,
+                arrivals: sortedArrivals,
+                alerts: uniqueAlerts,
+                timestamp: now
+            )
+            reloadTransitWidget(force: false)
         } catch {
+            guard !Task.isCancelled,
+                  !TransitAPI.isCancellationError(error),
+                  arrivalsLoadGeneration == requestGen,
+                  reloadKey == targetReloadKey else {
+                return
+            }
+
             // If there is no prior data (neither in memory nor from cache), show the actual error.
-            if arrivals.isEmpty {
+            if stationArrivals.isEmpty {
                 errorMessage = error.localizedDescription
                 isShowingStaleArrivals = false
             } else {
@@ -405,9 +577,17 @@ struct ContentView: View {
     /// Refreshes every saved route card by fetching the next useful train at each route origin.
     @MainActor
     private func loadSavedRouteEstimates(showLoading: Bool = true) async {
+        savedRouteEstimateGeneration &+= 1
+        let requestGen = savedRouteEstimateGeneration
+
         guard !savedRoutes.isEmpty else {
             savedRouteEstimates = [:]
             savedRouteErrors = [:]
+            TripWatchStore.shared.reconcile(
+                activeRoutes: [],
+                estimates: [:],
+                isPro: subscriptionManager.isPro
+            )
             return
         }
 
@@ -416,7 +596,7 @@ struct ContentView: View {
             isLoadingSavedRouteEstimates = true
         }
         defer {
-            if shouldShowLoading {
+            if shouldShowLoading && savedRouteEstimateGeneration == requestGen {
                 isLoadingSavedRouteEstimates = false
             }
         }
@@ -425,62 +605,89 @@ struct ContentView: View {
         guard !routes.isEmpty else {
             savedRouteEstimates = [:]
             savedRouteErrors = [:]
+            TripWatchStore.shared.reconcile(
+                activeRoutes: [],
+                estimates: [:],
+                isPro: subscriptionManager.isPro
+            )
             return
         }
         let transitAPI = transitAPI
         var nextEstimates: [String: SavedRouteEstimate] = [:]
         var nextErrors: [String: String] = [:]
 
-        var validPlans: [(routeID: String, method: TransitMethod, plan: SavedRoutePlan)] = []
+        var validPlans: [(routeID: String, signature: String, method: TransitMethod, plan: SavedRoutePlan)] = []
         for route in routes {
             if let plan = route.plan {
-                validPlans.append((route.id, route.transitMethod, plan))
+                validPlans.append((route.id, route.stateSignature, route.transitMethod, plan))
             } else {
                 nextErrors[route.id] = "Choose two stations on the same line."
             }
         }
 
-        await withTaskGroup(of: (String, SavedRoutePlan, Result<[Arrival], Error>).self) { group in
-            for item in validPlans {
-                let routeID = item.routeID
-                let method = item.method
-                let plan = item.plan
-                let originStopID = plan.originStopID
+        // Fetch each unique origin platform stop once (`.allRail`), even if multiple saved routes
+        // depart from the same station (e.g., Westlake -> UW and Westlake -> Bellevue).
+        let uniqueOriginStopIDs = Array(Set(validPlans.map(\.plan.originStopID)))
+        var stopResults: [String: Result<[Arrival], Error>] = [:]
+
+        await withTaskGroup(of: (String, Result<[Arrival], Error>).self) { group in
+            for originStopID in uniqueOriginStopIDs {
                 group.addTask {
                     do {
-                        let arrivals = try await transitAPI.fetchArrivals(stopID: originStopID, method: method)
-                        return (routeID, plan, .success(arrivals))
+                        let arrivals = try await transitAPI.fetchArrivals(stopID: originStopID, method: .allRail)
+                        return (originStopID, .success(arrivals))
                     } catch {
-                        return (routeID, plan, .failure(error))
+                        return (originStopID, .failure(error))
                     }
                 }
             }
 
-            for await (routeID, plan, result) in group {
-                switch result {
-                case .success(let arrivals):
-                    let matchingArrivals = arrivals.filter { $0.routeDirection == plan.direction }
-                    let orderedArrivals = matchingArrivals.isEmpty ? arrivals : matchingArrivals
-                    guard let arrival = orderedArrivals.first else {
-                        nextErrors[routeID] = "No matching trains are posted in the next hour."
-                        continue
-                    }
-                    nextEstimates[routeID] = plan.estimate(
-                        using: arrival,
-                        upcomingArrivals: Array(orderedArrivals.prefix(5))
-                    )
-                case .failure(let error):
-                    nextErrors[routeID] = error.localizedDescription
-                }
+            for await (originStopID, result) in group {
+                stopResults[originStopID] = result
             }
         }
 
-        guard !Task.isCancelled else { return }
+        for item in validPlans {
+            // Strict Rule #2: Reject any result whose route was edited, swapped, or deleted while fetching
+            guard let currentRoute = savedRoutes.first(where: { $0.id == item.routeID }),
+                  currentRoute.stateSignature == item.signature,
+                  let result = stopResults[item.plan.originStopID] else {
+                continue
+            }
+
+            switch result {
+            case .success(let allStopArrivals):
+                // Strict Rule #1: Match both the route's line and `plan.direction`; never fall back to opposite directions
+                let matchingArrivals = allStopArrivals.filter {
+                    item.method.matches(routeShortName: $0.routeLabel) && $0.routeDirection == item.plan.direction
+                }
+                guard let arrival = matchingArrivals.first else {
+                    nextErrors[item.routeID] = "No matching trains are posted in the next hour."
+                    continue
+                }
+                nextEstimates[item.routeID] = item.plan.estimate(
+                    using: arrival,
+                    upcomingArrivals: matchingArrivals
+                )
+            case .failure(let error):
+                nextErrors[item.routeID] = error.localizedDescription
+            }
+        }
+
+        // Strict Generation Guard: Discard superseded concurrent requests
+        guard !Task.isCancelled, savedRouteEstimateGeneration == requestGen else { return }
 
         withAnimation(.smooth(duration: 0.30)) {
             savedRouteEstimates = nextEstimates
             savedRouteErrors = nextErrors
         }
+
+        let currentActive = ProAccessRules.partitionedRoutes(savedRoutes, isPro: subscriptionManager.isPro).active
+        TripWatchStore.shared.reconcile(
+            activeRoutes: currentActive,
+            estimates: nextEstimates,
+            isPro: subscriptionManager.isPro
+        )
     }
 
     private var isLocationAvailableForPreview: Bool {
@@ -631,18 +838,35 @@ struct ContentView: View {
         }
     }
 
-    /// Asks WidgetKit to redraw after the selected station changes.
-    private func reloadTransitWidget() {
+    /// Asks WidgetKit to redraw immediately on explicit changes, or throttled during rapid foreground polling
+    /// so `5s` / `10s` Turbo Refresh never exhausts iOS's daily WidgetKit reload budget.
+    private func reloadTransitWidget(force: Bool = true) {
+        let now = Date.now
+        if !force, now.timeIntervalSince(lastWidgetReloadAt) < widgetAutoReloadMinInterval {
+            return
+        }
+        lastWidgetReloadAt = now
         #if canImport(WidgetKit)
         WidgetCenter.shared.reloadTimelines(ofKind: "TransitWidget")
         #endif
+    }
+
+    private func setSelectedTransitMethod(_ rawValue: String) {
+        if selectedTransitMethodRawValue != rawValue {
+            selectedTransitMethodRawValue = rawValue
+        }
+        SharedStore.defaults.set(rawValue, forKey: SharedStore.selectedTransitMethodKey)
+        if storedTransitMethodRawValue != rawValue {
+            storedTransitMethodRawValue = rawValue
+        }
+        profileSync.noteLocalPreferenceMutation()
     }
 
     /// Repairs stored transit-method values that are no longer supported in the production UI.
     private func ensureProductionTransitMethod() {
         guard let method = TransitMethod(rawValue: selectedTransitMethodRawValue),
               TransitMethod.productionMethods.contains(method) else {
-            selectedTransitMethodRawValue = TransitMethod.line1.rawValue
+            setSelectedTransitMethod(TransitMethod.line1.rawValue)
             return
         }
     }
@@ -662,7 +886,8 @@ struct ContentView: View {
         selectedStopName = station.name
         selectedNorthboundStopID = station.northboundStop.stopID
         selectedSouthboundStopID = station.southboundStop.stopID
-        selectedTransitMethodRawValue = method.rawValue
+        setSelectedTransitMethod(method.rawValue)
+        SharedStore.recordRecentStationID(station.id)
         AppAnalytics.logStationSelected(
             stationID: station.id,
             stationName: station.name,
@@ -670,7 +895,7 @@ struct ContentView: View {
             source: "home"
         )
         AppAnalytics.logWidgetConfigured(stationName: station.name, method: method)
-        reloadTransitWidget()
+        reloadTransitWidget(force: true)
     }
 
     /// Decodes saved-route JSON from AppStorage into editable route models.
@@ -678,9 +903,12 @@ struct ContentView: View {
         savedRoutes = SavedRoute.decodeList(from: savedRoutesRawValue)
     }
 
-    /// Encodes the current saved routes back into AppStorage.
+    /// Encodes the current saved routes back into AppStorage and the signed-in user's local scope.
     private func persistSavedRoutes() {
         savedRoutesRawValue = SavedRoute.encodeList(savedRoutes)
+        if authManager.currentUser != nil {
+            profileSync.noteLocalPreferenceMutation()
+        }
     }
 
     /// Inserts new routes or replaces an existing route with the same ID.
@@ -717,46 +945,30 @@ struct ContentView: View {
         }
 
         persistSavedRoutes()
+
+        let active = ProAccessRules.partitionedRoutes(savedRoutes, isPro: subscriptionManager.isPro).active
+        TripWatchStore.shared.reconcile(
+            activeRoutes: active,
+            estimates: savedRouteEstimates,
+            isPro: subscriptionManager.isPro
+        )
     }
 
     /// Removes a route by its stable ID.
     private func deleteSavedRoute(id: String) {
         HapticFeedback.playImpact(style: .light)
         savedRoutes.removeAll { $0.id == id }
+        savedRouteEstimates.removeValue(forKey: id)
+        savedRouteErrors.removeValue(forKey: id)
         persistSavedRoutes()
-    }
 
-    // MARK: - Caching Helpers
-    
-    private func saveToCache(arrivals: [Arrival], alerts: [TransitAlert]) {
-        let key = "cachedArrivals_\(reloadKey)"
-        let cachedData = CachedArrivalsData(arrivals: arrivals, alerts: alerts, timestamp: .now)
-        if let encoded = try? JSONEncoder().encode(cachedData) {
-            SharedStore.defaults.set(encoded, forKey: key)
-        }
-    }
-
-    private func loadFromCache() -> CachedArrivalsData? {
-        let key = "cachedArrivals_\(reloadKey)"
-        guard let data = SharedStore.defaults.data(forKey: key) else { return nil }
-        guard let cached = try? JSONDecoder().decode(CachedArrivalsData.self, from: data) else { return nil }
-        
-        // Filter out expired arrivals
-        let now = Date()
-        let futureArrivals = cached.arrivals.filter { $0.effectiveArrivalDate >= now }
-        
-        return CachedArrivalsData(
-            arrivals: futureArrivals,
-            alerts: cached.alerts,
-            timestamp: cached.timestamp
+        let active = ProAccessRules.partitionedRoutes(savedRoutes, isPro: subscriptionManager.isPro).active
+        TripWatchStore.shared.reconcile(
+            activeRoutes: active,
+            estimates: savedRouteEstimates,
+            isPro: subscriptionManager.isPro
         )
     }
-}
-
-private struct CachedArrivalsData: Codable {
-    let arrivals: [Arrival]
-    let alerts: [TransitAlert]
-    let timestamp: Date
 }
 
 private enum AppTab {

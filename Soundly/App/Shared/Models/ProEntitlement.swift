@@ -4,7 +4,7 @@ import Foundation
 enum SoundlyProProductID: String, CaseIterable, Identifiable, Sendable {
     case annual = "net.rozar.soundly.pro.annual"
     case monthly = "net.rozar.soundly.pro.monthly"
-    case lifetime = "net.rozar.soundly.pro.lifetime"
+    case lifetime = "net.rozar.soundly.pro.emerald"
 
     nonisolated var id: String { rawValue }
 
@@ -26,20 +26,20 @@ enum SoundlyProProductID: String, CaseIterable, Identifiable, Sendable {
     nonisolated var displayTitle: String {
         switch self {
         case .annual:
-            return "Annual"
+            return "Commuter"
         case .monthly:
-            return "Monthly"
+            return "Explorer"
         case .lifetime:
-            return "Commuter Unlock"
+            return "Emerald"
         }
     }
 
     nonisolated var fallbackPriceText: String {
         switch self {
         case .annual:
-            return "$14.99"
+            return "$9.99"
         case .monthly:
-            return "$2.99"
+            return "$0.99"
         case .lifetime:
             return "$39.99"
         }
@@ -59,7 +59,7 @@ enum SoundlyProProductID: String, CaseIterable, Identifiable, Sendable {
     nonisolated var subtitleText: String {
         switch self {
         case .annual:
-            return "$1.25/mo · Less than half a Link ride"
+            return "$0.83/mo · Less than a third of a Link ride"
         case .monthly:
             return "Flexible month-to-month access"
         case .lifetime:
@@ -70,7 +70,7 @@ enum SoundlyProProductID: String, CaseIterable, Identifiable, Sendable {
     nonisolated var badgeText: String? {
         switch self {
         case .annual:
-            return "BEST VALUE · SAVE 58%"
+            return "BEST VALUE · 2 MONTHS FREE"
         case .monthly:
             return nil
         case .lifetime:
@@ -112,24 +112,26 @@ enum ProPlanKind: String, Codable, Equatable, Sendable {
     nonisolated var displayName: String {
         switch self {
         case .free:
-            return "Free Plan"
+            return "Soundly Umbrella (Free)"
         case .monthly:
-            return "Soundly Pro · Monthly"
+            return "Soundly Pro: Explorer"
         case .annual:
-            return "Soundly Pro · Annual"
+            return "Soundly Pro: Commuter"
         case .lifetime:
-            return "Soundly Pro · Lifetime"
+            return "Soundly Pro: Emerald"
         }
     }
 
     nonisolated var shortBadgeTitle: String {
         switch self {
         case .free:
-            return "FREE"
-        case .monthly, .annual:
-            return "PRO"
+            return "UMBRELLA"
+        case .monthly:
+            return "PRO · EXPLORER"
+        case .annual:
+            return "PRO · COMMUTER"
         case .lifetime:
-            return "PRO LIFETIME"
+            return "PRO · EMERALD"
         }
     }
 }
@@ -159,6 +161,7 @@ enum PaywallEntryTrigger: String, Identifiable, Equatable, Sendable {
     case customRouteIcons
     case turboRefresh
     case appearance
+    case rideStats
     case widgetDeepLink
     case settingsBanner
     case accountBadge
@@ -177,6 +180,8 @@ enum PaywallEntryTrigger: String, Identifiable, Equatable, Sendable {
             return "bolt.clock.fill"
         case .appearance:
             return "circle.lefthalf.filled"
+        case .rideStats:
+            return "chart.bar.xaxis"
         case .widgetDeepLink:
             return "square.grid.2x2.fill"
         case .settingsBanner, .accountBadge:
@@ -196,6 +201,8 @@ enum PaywallEntryTrigger: String, Identifiable, Equatable, Sendable {
             return "5s & 10s Turbo Refresh"
         case .appearance:
             return "Custom Light & Dark Themes"
+        case .rideStats:
+            return "Station Leaderboard & Trip Log"
         case .widgetDeepLink:
             return "Home Screen Transit Widgets"
         case .settingsBanner, .accountBadge:
@@ -215,10 +222,12 @@ enum PaywallEntryTrigger: String, Identifiable, Equatable, Sendable {
             return "Keep platform countdowns hyper-current when sprinting for a departing train."
         case .appearance:
             return "Lock Soundly into crisp Light or OLED-friendly Dark mode independent of your system setting."
+        case .rideStats:
+            return "Unlock per-station visit, board, and deboard breakdowns plus your full on-device Link ride history."
         case .widgetDeepLink:
             return "Check northbound and southbound trains right from your Home Screen without opening the app."
         case .settingsBanner, .accountBadge:
-            return "Built for daily Puget Sound commuters—unlock widgets, Dynamic Island countdowns, up to 10 saved routes, and faster refreshes."
+            return "Built for daily Puget Sound commuters—unlock widgets, Dynamic Island countdowns, up to 10 saved routes, and rider stats."
         }
     }
 }
@@ -231,12 +240,81 @@ enum ProDeepLink {
     }
 }
 
+enum TrialDurationUnit: String, Sendable {
+    case day
+    case week
+    case month
+    case year
+}
+
 enum ProAccessRules {
     nonisolated static let freeSavedRouteLimit = 2
     nonisolated static let proSavedRouteLimit = 10
     nonisolated static let freeAllowedRefreshIntervals: Set<Int> = [0, 30, 60]
     nonisolated static let fallbackRefreshInterval = 30
     nonisolated private static let appAccountNamespace = "net.rozar.soundly.firebase-uid.v1:"
+
+    nonisolated static func hyphenatedTrialTitle(value: Int, unit: TrialDurationUnit) -> String {
+        let clamped = max(1, value)
+        switch unit {
+        case .day:
+            return "\(clamped)-Day"
+        case .week:
+            return "\(clamped)-Week"
+        case .month:
+            return "\(clamped)-Month"
+        case .year:
+            return "\(clamped)-Year"
+        }
+    }
+
+    nonisolated static func proseTrialPhrase(value: Int, unit: TrialDurationUnit) -> String {
+        let clamped = max(1, value)
+        let singular: String
+        let plural: String
+        switch unit {
+        case .day:
+            singular = "day"
+            plural = "days"
+        case .week:
+            singular = "week"
+            plural = "weeks"
+        case .month:
+            singular = "month"
+            plural = "months"
+        case .year:
+            singular = "year"
+            plural = "years"
+        }
+        return "\(clamped) \(clamped == 1 ? singular : plural)"
+    }
+
+    nonisolated static func primaryPurchaseButtonTitle(
+        productID: SoundlyProProductID,
+        priceText: String,
+        isCurrentPlan: Bool,
+        eligibleTrialTitle: String?
+    ) -> String {
+        if isCurrentPlan {
+            return "Current Plan"
+        }
+        if let eligibleTrialTitle, !eligibleTrialTitle.isEmpty {
+            return "Start \(eligibleTrialTitle) Free Trial"
+        }
+        return "Continue · \(priceText) \(productID.periodSuffix)"
+    }
+
+    nonisolated static func trialDisclosureText(
+        productID: SoundlyProProductID,
+        priceText: String,
+        isCurrentPlan: Bool,
+        eligibleTrialProse: String?
+    ) -> String? {
+        guard !isCurrentPlan, let eligibleTrialProse, !eligibleTrialProse.isEmpty else {
+            return nil
+        }
+        return "\(eligibleTrialProse) free, then \(priceText) \(productID.periodSuffix) · Cancel anytime"
+    }
 
     nonisolated static func isProEnabled(in defaults: UserDefaults = SharedStore.defaults) -> Bool {
         #if DEBUG

@@ -5,6 +5,9 @@ import Foundation
 import GoogleSignIn
 import Observation
 import UIKit
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 enum AuthProviderKind: String, CaseIterable, Codable, Sendable, Identifiable {
     case apple = "apple.com"
@@ -458,15 +461,18 @@ final class AuthManager {
     func signOut() -> Bool {
         clearMessages()
         guard FirebaseApp.app() != nil else {
+            SharedStore.deactivateUserSession()
             sessionState = .signedOut
+            reloadWidgetTimelines()
             return true
         }
 
         do {
             GIDSignIn.sharedInstance.signOut()
+            SharedStore.deactivateUserSession()
             try Auth.auth().signOut()
-            SharedStore.resetUserSessionData()
             sessionState = .signedOut
+            reloadWidgetTimelines()
             AppAnalytics.logAuthEvent("sign_out")
             return true
         } catch {
@@ -508,8 +514,9 @@ final class AuthManager {
             try await beforeAuthDelete()
             try await firebaseUser.delete()
             GIDSignIn.sharedInstance.signOut()
-            SharedStore.resetUserSessionData()
+            SharedStore.purgeUserScope(uid: mappedUser.uid)
             sessionState = .signedOut
+            reloadWidgetTimelines()
             AppAnalytics.logAuthEvent("account_deleted")
             HapticFeedback.playNotification(type: .success)
             return true
@@ -606,6 +613,10 @@ final class AuthManager {
 
     private func applyFirebaseUser(_ firebaseUser: User?) {
         guard let firebaseUser else {
+            if SharedStore.hasActiveSignedInUser() {
+                SharedStore.deactivateUserSession()
+                reloadWidgetTimelines()
+            }
             sessionState = .signedOut
             return
         }
@@ -626,7 +637,17 @@ final class AuthManager {
             isEmailVerified: firebaseUser.isEmailVerified || providerIDs.contains(AuthProviderKind.apple.rawValue) || providerIDs.contains(AuthProviderKind.google.rawValue),
             providerIDs: providerIDs.isEmpty ? [AuthProviderKind.password.rawValue] : providerIDs
         )
+
+        // Activate `mapped.uid`'s isolated local scope BEFORE flipping `sessionState` to `.signedIn`,
+        // ensuring `ContentView` never initializes `@AppStorage` or `@State` with another account's data.
+        SharedStore.activateUserSession(uid: mapped.uid)
         sessionState = .signedIn(mapped)
+    }
+
+    private func reloadWidgetTimelines() {
+        #if canImport(WidgetKit)
+        WidgetCenter.shared.reloadTimelines(ofKind: "TransitWidget")
+        #endif
     }
 
     private static func topPresentingViewController() -> UIViewController? {

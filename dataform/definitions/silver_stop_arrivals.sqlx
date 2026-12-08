@@ -1,0 +1,81 @@
+config {
+  type: "incremental",
+  schema: "soundly_transit_usw1",
+  name: "silver_stop_arrivals",
+  uniqueKey: ["service_date", "trip_id", "stop_id"],
+  bigquery: {
+    partitionBy: "service_date",
+    clusterBy: ["route_id", "stop_id"],
+    partitionExpirationDays: 1095
+  },
+  assertions: {
+    nonNull: ["service_date", "trip_id", "stop_id", "observed_at"],
+    uniqueKey: ["service_date", "trip_id", "stop_id"]
+  },
+  tags: ["hourly", "silver"]
+}
+
+pre_operations {
+  DECLARE min_service_date DATE DEFAULT (
+    ${when(incremental(),
+      `DATE_SUB(CURRENT_DATE('America/Los_Angeles'), INTERVAL 1 DAY)`,
+      `DATE_SUB(CURRENT_DATE('America/Los_Angeles'), INTERVAL 90 DAY)`)}
+  );
+}
+
+WITH per_trip_stop AS (
+  SELECT
+    service_date,
+    trip_id,
+    stop_id,
+    ARRAY_AGG(
+      STRUCT(
+        route_id, route_name, direction_id, headsign, stop_name, vehicle_id,
+        scheduled_arrival, predicted_arrival, schedule_deviation_seconds, observed_at
+      )
+      ORDER BY observed_at DESC LIMIT 1
+    )[OFFSET(0)] AS latest,
+    MIN(observed_at) AS first_observed_at,
+    COUNT(*) AS observation_count
+  FROM ${ref("silver_trip_observations")}
+  WHERE service_date >= min_service_date
+  GROUP BY service_date, trip_id, stop_id
+),
+flattened AS (
+  SELECT
+    service_date,
+    trip_id,
+    stop_id,
+    latest.route_id,
+    latest.route_name,
+    latest.direction_id,
+    latest.headsign,
+    latest.stop_name,
+    latest.vehicle_id,
+    latest.scheduled_arrival,
+    latest.predicted_arrival,
+    latest.schedule_deviation_seconds,
+    first_observed_at,
+    latest.observed_at,
+    observation_count
+  FROM per_trip_stop
+)
+SELECT
+  *,
+  TIMESTAMP_DIFF(
+    COALESCE(predicted_arrival, observed_at),
+    LAG(COALESCE(predicted_arrival, observed_at)) OVER (
+      PARTITION BY service_date, route_id, stop_id
+      ORDER BY COALESCE(predicted_arrival, observed_at)
+    ),
+    SECOND
+  ) AS actual_headway_seconds,
+  TIMESTAMP_DIFF(
+    scheduled_arrival,
+    LAG(scheduled_arrival) OVER (
+      PARTITION BY service_date, route_id, stop_id
+      ORDER BY scheduled_arrival
+    ),
+    SECOND
+  ) AS scheduled_headway_seconds
+FROM flattened

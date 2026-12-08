@@ -34,6 +34,9 @@ struct SavedRoutesMapCarouselDesign: View {
 
     @State private var isMapMode = false
     @State private var focusedCarouselID: String?
+    @State private var programmaticScrollSequence: UInt64 = 0
+    @State private var previousActiveRouteIDs: [String] = []
+    private var tipStore = OnboardingTipStore.shared
 
     private var showTrailingAddCard: Bool {
         // Show trailing Add / Pro-Unlock card unless Pro user has reached the 10-route max cap
@@ -59,7 +62,7 @@ struct SavedRoutesMapCarouselDesign: View {
         ZStack {
             SeattleTransitMapCanvas(
                 route: activeRoute,
-                bottomSafePadding: isMapMode ? 275 : 0,
+                bottomSafePadding: isMapMode ? 215 : 0,
                 topSafePadding: 64,
                 isInteractive: isMapMode
             )
@@ -74,15 +77,55 @@ struct SavedRoutesMapCarouselDesign: View {
             }
         }
         .animation(.spring(response: 0.36, dampingFraction: 0.86), value: isMapMode)
-        .onChange(of: context.activeRoutes.map(\.id)) { _, newIDs in
-            if let current = focusedCarouselID,
-               current != Self.addRouteCarouselID,
-               !newIDs.contains(current) {
-                focusedCarouselID = newIDs.first
-            } else if focusedCarouselID == Self.addRouteCarouselID, !showTrailingAddCard {
-                focusedCarouselID = newIDs.last
-            }
+        .onAppear {
+            let ids = context.activeRoutes.map(\.id)
+            previousActiveRouteIDs = ids
+            reconcileFocusedCarouselID(newIDs: ids, oldIDs: ids)
         }
+        .onChange(of: context.activeRoutes.map(\.id)) { oldIDs, newIDs in
+            previousActiveRouteIDs = newIDs
+            reconcileFocusedCarouselID(newIDs: newIDs, oldIDs: oldIDs)
+        }
+        .onChange(of: context.isPro) {
+            let ids = context.activeRoutes.map(\.id)
+            reconcileFocusedCarouselID(newIDs: ids, oldIDs: ids)
+        }
+    }
+
+    /// Strict Rules #3, #6, #7: Keeps `focusedCarouselID` deterministically bound to a valid active route
+    /// (auto-focusing newly added routes, and clamping immediately on deletion or Pro downgrade).
+    private func reconcileFocusedCarouselID(newIDs: [String], oldIDs: [String]) {
+        guard !newIDs.isEmpty else {
+            focusedCarouselID = nil
+            isMapMode = false
+            return
+        }
+
+        // Rule #6: If a brand-new route was just added, focus and highlight it immediately
+        if newIDs.count > oldIDs.count,
+           let newlyAddedID = newIDs.first(where: { !oldIDs.contains($0) }) {
+            requestProgrammaticCarouselFocus(newlyAddedID)
+            return
+        }
+
+        if let current = focusedCarouselID {
+            if current == Self.addRouteCarouselID {
+                if !showTrailingAddCard {
+                    requestProgrammaticCarouselFocus(newIDs.last)
+                }
+                return
+            }
+            if !newIDs.contains(current) {
+                requestProgrammaticCarouselFocus(newIDs.first)
+            }
+        } else {
+            focusedCarouselID = newIDs.first
+        }
+    }
+
+    private func requestProgrammaticCarouselFocus(_ id: String?) {
+        focusedCarouselID = id
+        programmaticScrollSequence &+= 1
     }
 
     // MARK: - List Mode
@@ -106,6 +149,7 @@ struct SavedRoutesMapCarouselDesign: View {
                 if !context.activeRoutes.isEmpty {
                     Button {
                         HapticFeedback.playImpact(style: .light)
+                        tipStore.dismiss(.savedRoutesMapAndSwap)
                         if focusedCarouselID == nil || focusedCarouselID == Self.addRouteCarouselID {
                             focusedCarouselID = context.activeRoutes.first?.id
                         }
@@ -145,17 +189,65 @@ struct SavedRoutesMapCarouselDesign: View {
             .padding(.bottom, 8)
 
             ScrollView {
-                SavedRoutesListSectionContent(
-                    context: context,
-                    selectedRouteID: activeRoute?.id,
-                    onTapRoute: { route in
-                        focusedCarouselID = route.id
-                        isMapMode = true
-                    },
-                    onRouteSwapped: { route in
-                        focusedCarouselID = route.id
+                VStack(alignment: .leading, spacing: 12) {
+                    if let activeTip = tipStore.activeSavedRoutesTip(
+                        hasActiveRoutes: !context.activeRoutes.isEmpty,
+                        isPro: context.isPro,
+                        allowWhenEmpty: tipStore.isDismissed(.homeSwipeToWatch)
+                    ) {
+                        if activeTip == .savedRoutesMapAndSwap {
+                            let hasRoutes = !context.activeRoutes.isEmpty
+                            SoundlyGuideBubble(
+                                title: hasRoutes ? "Swap Direction & Rail Map" : "Save Stop-to-Stop Routes",
+                                messageText: hasRoutes
+                                    ? Text("Tap ")
+                                        + Text(Image(systemName: "arrow.left.arrow.right")).fontWeight(.bold)
+                                        + Text(" on a route card to reverse origin and destination, or tap ")
+                                        + Text("Map").fontWeight(.semibold)
+                                        + Text(" to view it on the rail map.")
+                                    : Text("Pin stop-to-stop Link trips here, then tap ")
+                                        + Text(Image(systemName: "arrow.left.arrow.right")).fontWeight(.bold)
+                                        + Text(" anytime to reverse origin and destination."),
+                                systemImage: hasRoutes ? "arrow.left.arrow.right" : "bookmark.fill",
+                                stepIndex: 4,
+                                totalSteps: SoundlyGuideTip.totalGuidedSteps,
+                                pointerEdge: hasRoutes ? .top : .bottom,
+                                pointerAlignment: hasRoutes ? .trailing : .leading,
+                                actionTitle: "Finish",
+                                onDismiss: {
+                                    tipStore.advanceGuidedTour(from: .savedRoutesMapAndSwap)
+                                }
+                            )
+                        } else if activeTip == .proRoutesAndRideStats {
+                            SoundlyGuideBubble(
+                                title: "10 Routes, Icons & Ride Stats",
+                                message: "Edit any route to choose a custom icon or emoji, and view your Station Leaderboard in Account → Stats.",
+                                systemImage: "sparkles",
+                                tint: Color(red: 0.14, green: 0.62, blue: 0.42),
+                                badgeText: "PRO",
+                                pointerEdge: .top,
+                                pointerAlignment: .leading,
+                                onDismiss: {
+                                    tipStore.dismiss(.proRoutesAndRideStats)
+                                }
+                            )
+                        }
                     }
-                )
+
+                    SavedRoutesListSectionContent(
+                        context: context,
+                        selectedRouteID: activeRoute?.id,
+                        onTapRoute: { route in
+                            tipStore.dismiss(.savedRoutesMapAndSwap)
+                            focusedCarouselID = route.id
+                            isMapMode = true
+                        },
+                        onRouteSwapped: { route in
+                            tipStore.dismiss(.savedRoutesMapAndSwap)
+                            focusedCarouselID = route.id
+                        }
+                    )
+                }
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
                 .padding(.bottom, 20)
@@ -220,64 +312,82 @@ struct SavedRoutesMapCarouselDesign: View {
                     .padding(.bottom, 12)
             } else {
                 VStack(spacing: 8) {
-                    // 28pt contentMargins - 10pt spacing = 18pt of previous & next cards
-                    // cleanly visible right at the left and right edges of the screen.
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(alignment: .bottom, spacing: 10) {
-                            ForEach(context.activeRoutes) { route in
-                                let lineColor = SeattleTransitMapCanvas.lineColor(for: route.transitMethod)
-                                SavedRouteTripPlannerContent(
-                                    route: route,
-                                    displaySymbol: context.displaySymbol(route),
-                                    estimate: context.estimates[route.id],
-                                    errorMessage: context.errors[route.id],
-                                    isLoading: context.isLoadingEstimates,
-                                    onEdit: {
-                                        context.onSelectEdit(route)
-                                    },
-                                    onSwapDirection: {
-                                        context.onSwapDirection(route)
-                                    }
-                                )
-                                .padding(15)
-                                .liquidGlassCard(cornerRadius: 24, tint: lineColor.opacity(0.12))
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                                        .strokeBorder(lineColor.opacity(0.32), lineWidth: 1)
-                                }
-                                .containerRelativeFrame(.horizontal)
-                                .scrollTransition(.interactive, axis: .horizontal) { content, phase in
-                                    content
-                                        .scaleEffect(x: 1.0, y: phase.isIdentity ? 1.0 : 0.94, anchor: .bottom)
-                                }
-                                .id(route.id)
-                            }
-
-                            if showTrailingAddCard {
-                                AddNewRouteCarouselCard(
-                                    canAddAnotherRoute: context.canAddAnotherRoute,
-                                    onTap: {
-                                        if context.canAddAnotherRoute {
-                                            context.onSelectAdd()
-                                        } else {
-                                            context.onPresentPaywall()
+                    // Strict Rule #3: ScrollViewReader guarantees initial scroll offset on Map Mode mount
+                    // matches `focusedCarouselID` 1:1 so the visible card and map corridor can never desync.
+                    ScrollViewReader { scrollProxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(alignment: .bottom, spacing: 10) {
+                                ForEach(context.activeRoutes) { route in
+                                    let lineColor = SeattleTransitMapCanvas.lineColor(for: route.transitMethod)
+                                    SavedRouteTripPlannerContent(
+                                        route: route,
+                                        displaySymbol: context.displaySymbol(route),
+                                        estimate: context.estimates[route.id],
+                                        errorMessage: context.errors[route.id],
+                                        isLoading: context.isLoadingEstimates,
+                                        onEdit: {
+                                            context.onSelectEdit(route)
+                                        },
+                                        onSwapDirection: {
+                                            context.onSwapDirection(route)
                                         }
+                                    )
+                                    .padding(15)
+                                    .liquidGlassCard(cornerRadius: 24, tint: lineColor.opacity(0.12))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                            .strokeBorder(lineColor.opacity(0.32), lineWidth: 1)
                                     }
-                                )
-                                .containerRelativeFrame(.horizontal)
-                                .scrollTransition(.interactive, axis: .horizontal) { content, phase in
-                                    content
-                                        .scaleEffect(x: 1.0, y: phase.isIdentity ? 1.0 : 0.94, anchor: .bottom)
+                                    .containerRelativeFrame(.horizontal)
+                                    .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                                        content
+                                            .scaleEffect(x: 1.0, y: phase.isIdentity ? 1.0 : 0.94, anchor: .bottom)
+                                    }
+                                    .id(route.id)
                                 }
-                                .id(Self.addRouteCarouselID)
+
+                                if showTrailingAddCard {
+                                    AddNewRouteCarouselCard(
+                                        canAddAnotherRoute: context.canAddAnotherRoute,
+                                        onTap: {
+                                            if context.canAddAnotherRoute {
+                                                context.onSelectAdd()
+                                            } else {
+                                                context.onPresentPaywall()
+                                            }
+                                        }
+                                    )
+                                    .containerRelativeFrame(.horizontal)
+                                    .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                                        content
+                                            .scaleEffect(x: 1.0, y: phase.isIdentity ? 1.0 : 0.94, anchor: .bottom)
+                                    }
+                                    .id(Self.addRouteCarouselID)
+                                }
+                            }
+                            .scrollTargetLayout()
+                        }
+                        .scrollTargetBehavior(.viewAligned)
+                        .scrollPosition(id: $focusedCarouselID)
+                        .contentMargins(.horizontal, 28, for: .scrollContent)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onAppear {
+                            let target = focusedCarouselID ?? context.activeRoutes.first?.id
+                            if let target {
+                                focusedCarouselID = target
+                                DispatchQueue.main.async {
+                                    scrollProxy.scrollTo(target, anchor: .center)
+                                }
                             }
                         }
-                        .scrollTargetLayout()
+                        .onChange(of: programmaticScrollSequence) {
+                            if let target = focusedCarouselID {
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                                    scrollProxy.scrollTo(target, anchor: .center)
+                                }
+                            }
+                        }
                     }
-                    .scrollTargetBehavior(.viewAligned)
-                    .scrollPosition(id: $focusedCarouselID)
-                    .contentMargins(.horizontal, 28, for: .scrollContent)
-                    .fixedSize(horizontal: false, vertical: true)
 
                     carouselPageDots
                 }
@@ -308,7 +418,7 @@ struct SavedRoutesMapCarouselDesign: View {
                     .onTapGesture {
                         HapticFeedback.playImpact(style: .light)
                         withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                            focusedCarouselID = route.id
+                            requestProgrammaticCarouselFocus(route.id)
                         }
                     }
             }
@@ -320,7 +430,7 @@ struct SavedRoutesMapCarouselDesign: View {
                     .onTapGesture {
                         HapticFeedback.playImpact(style: .light)
                         withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                            focusedCarouselID = Self.addRouteCarouselID
+                            requestProgrammaticCarouselFocus(Self.addRouteCarouselID)
                         }
                     }
             }
@@ -339,21 +449,21 @@ private struct AddNewRouteCarouselCard: View {
     let onTap: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 10) {
                 ZStack {
                     Circle()
-                        .fill(Color.accentColor.opacity(0.18))
-                        .frame(width: 42, height: 42)
+                        .fill(Color.accentColor.opacity(0.16))
+                        .frame(width: 34, height: 34)
                     Image(systemName: canAddAnotherRoute ? "plus" : "sparkles")
-                        .font(.headline.weight(.bold))
+                        .font(.subheadline.weight(.bold))
                         .foregroundStyle(.tint)
                 }
 
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(canAddAnotherRoute ? "Add a Saved Route" : "Save Up to \(ProAccessRules.proSavedRouteLimit) Routes")
-                            .font(.headline)
+                            .font(.subheadline.weight(.bold))
                             .foregroundStyle(.primary)
                         if !canAddAnotherRoute {
                             ProFeatureBadge()
@@ -362,12 +472,12 @@ private struct AddNewRouteCarouselCard: View {
 
                     Text(
                         canAddAnotherRoute
-                            ? "Pin another 1 Line or 2 Line trip to swipe between commutes on the map."
-                            : "Upgrade to Soundly Pro to pin up to \(ProAccessRules.proSavedRouteLimit) 1 Line and 2 Line routes."
+                            ? "Pin another 1 Line or 2 Line trip to swipe on the map."
+                            : "Upgrade to Soundly Pro to pin up to \(ProAccessRules.proSavedRouteLimit) Link routes."
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(1)
                 }
             }
 
@@ -375,21 +485,20 @@ private struct AddNewRouteCarouselCard: View {
                 HapticFeedback.playImpact(style: .light)
                 onTap()
             } label: {
-                HStack(spacing: 7) {
+                HStack(spacing: 6) {
                     Image(systemName: canAddAnotherRoute ? "plus.circle.fill" : "lock.open.fill")
-                        .font(.subheadline.weight(.bold))
+                        .font(.caption.weight(.bold))
                     Text(canAddAnotherRoute ? "Create New Route" : "Unlock Soundly Pro")
-                        .font(.subheadline.weight(.bold))
+                        .font(.caption.weight(.bold))
                 }
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
-                .frame(height: 44)
+                .frame(height: 36)
                 .liquidGlassCapsule(tint: .accentColor, interactive: true)
             }
             .buttonStyle(.plain)
         }
-        .padding(18)
-        .frame(minHeight: 192)
+        .padding(15)
         .liquidGlassCard(cornerRadius: 24, tint: Color.accentColor.opacity(0.12))
         .overlay {
             RoundedRectangle(cornerRadius: 24, style: .continuous)

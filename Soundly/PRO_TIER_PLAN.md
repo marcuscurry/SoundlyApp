@@ -26,9 +26,11 @@ All products are scoped under the `net.rozar.soundly` bundle identifier:
 
 | Plan | Product ID | Type | Recommended Price | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| **Monthly** | `net.rozar.soundly.pro.monthly` | Auto-Renewable Subscription | $2.99 / month | Low-commitment entry tier & price anchor ($35.88/yr annualized) |
-| **Annual** | `net.rozar.soundly.pro.annual` | Auto-Renewable Subscription | $14.99 / year | Default selected ("Best Value · Save 58%" — ~$1.25/mo, less than half a Link fare) |
-| **Commuter Unlock (Lifetime)** | `net.rozar.soundly.pro.lifetime` | Non-Consumable | $39.99 one-time | ~2.7x Annual so it rewards die-hard riders without cannibalizing Annual ARR |
+| **Soundly Umbrella (Free)** | *(Default tier)* | Free | $0.00 | Live arrivals, GPS, Cloud Sync & up to 2 saved routes |
+| **Soundly Pro: Explorer** | `net.rozar.soundly.pro.monthly` | Auto-Renewable Subscription | $0.99 / month | Low-friction impulse entry tier ($11.88/yr annualized; no baseline trial) |
+| **Soundly Pro: Commuter** | `net.rozar.soundly.pro.annual` | Auto-Renewable Subscription | $9.99 / year | Default selected ("Best Value · 2 Months Free" — ~$0.83/mo, less than a third of a Link fare) + **1-Month Free** baseline trial |
+| **Soundly Pro: Emerald** | `net.rozar.soundly.pro.emerald` | Non-Consumable | $39.99 one-time | Lifetime Emerald City unlock (4x Annual anchor) |
+| **Seattle Launch Bonus** | Offer Code (`SEATTLE` / `SEATTLE6`) | Subscription Offer Code on `annual` | **3–6 Months Free**, then $9.99/yr | Set *Combine with Introductory Offer = No* in App Store Connect |
 
 > Production pricing and localization load dynamically from App Store Connect via StoreKit 2 (`Product.displayPrice`). See `PRO_FINANCIAL_AND_GCP_ARCHITECTURE.md` for full financial modeling, GCP webhook architecture, refund/decline handling, and VIP discount links.
 
@@ -103,7 +105,7 @@ If a Soundly Pro subscriber cancels or lets their subscription expire after conf
 VIP and discounted access use **100% native Apple StoreKit 2 redemptions** (no custom server-side VIP flags or `.p8` promotional signature endpoints needed):
 
 - **Mechanism A — Subscription Offer Codes (`monthly` / `annual`):** Up to 1,000,000 custom or one-time codes/quarter for discounted rates (e.g., $4.99/yr) or free periods (up to 1 year free) via `https://apps.apple.com/redeem?ctx=offercodes&id=<APP_STORE_ID>&code=<CODE>` or the in-app `.offerCodeRedemption(isPresented:)` sheet.
-- **Mechanism B — App Store IAP Promo Codes (`lifetime`):** Up to 100 one-time codes per version for permanent $0.00 `net.rozar.soundly.pro.lifetime` unlocks via `https://apps.apple.com/redeem?code=<PROMO_CODE>`.
+- **Mechanism B — App Store IAP Promo Codes (`lifetime`):** Up to 100 one-time codes per version for permanent $0.00 `net.rozar.soundly.pro.emerald` unlocks via `https://apps.apple.com/redeem?code=<PROMO_CODE>`.
 - **Client Requirement:** `SubscriptionManager` must start its `Transaction.updates` listener immediately on launch (`SoundlyApp.init()`) so codes redeemed externally via `apps.apple.com/redeem` links unlock Soundly Pro and reload `TransitWidget` the instant the user opens the app.
 
 ---

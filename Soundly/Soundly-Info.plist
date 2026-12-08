@@ -25,6 +25,8 @@
 			</array>
 		</dict>
 	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>TRANSIT_PROXY_BASE_URL</key>
 	<string>https://us-west1-soundly-prod-515523.cloudfunctions.net/get_arrivals</string>
 </dict>

@@ -99,6 +99,9 @@ struct SavedRoutesTabView: View {
 }
 
 struct SavedRouteCard: View {
+    @Environment(SubscriptionManager.self) private var subscriptionManager
+    private var watchStore = TripWatchStore.shared
+
     let route: SavedRoute
     let displaySymbol: SavedRouteSymbol
     let estimate: SavedRouteEstimate?
@@ -109,198 +112,274 @@ struct SavedRouteCard: View {
     let onEdit: () -> Void
     let onSwapDirection: () -> Void
 
-    @State private var isShowingFollowingArrivals = false
+    @State private var isPlanAheadExpanded = false
+    @State private var hasInitializedTargetTime = false
+    @State private var planMode: SavedRouteSchedulePlanner.PlanMode = .leaveAt
+    @State private var targetTime: Date = Date.now.addingTimeInterval(30 * 60)
+    @State private var selectedPriorTrainKey: String?
     @State private var swapIconRotation: Double = 0
 
+    private var shortLineNumber: String {
+        switch route.transitMethod {
+        case .line2:
+            return "2"
+        case .line1, .allRail:
+            return "1"
+        }
+    }
+
+    private var rideMinutes: Int {
+        estimate?.rideMinutes ?? route.plan?.rideMinutes ?? 0
+    }
+
+    private var isEstimateFreshForRoute: Bool {
+        guard let estimate else { return false }
+        return estimate.matches(route)
+    }
+
+    private var watchedRouteTrain: Arrival? {
+        guard isEstimateFreshForRoute else { return nil }
+        return watchStore.watchedSavedRouteArrival(for: route)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // Top micro-row: Top-left Edit + Swap buttons + Line badge + Direction
-            HStack(spacing: 6) {
-                Button {
-                    HapticFeedback.playImpact(style: .light)
-                    onEdit()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "pencil")
-                            .font(.system(size: 10, weight: .bold))
-                        Text("Edit")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Color.primary.opacity(0.07), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Edit \(route.title)")
+        VStack(alignment: .leading, spacing: 11) {
+            // Row 1: Unified Header (Icon actions + Line roundel + Route title/endpoints + Hero countdown)
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Button {
+                            HapticFeedback.playImpact(style: .light)
+                            onEdit()
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 26, height: 26)
+                                .background(Color.primary.opacity(0.07), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Edit \(route.title)")
 
-                Button {
-                    HapticFeedback.playImpact(style: .medium)
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                        swapIconRotation += 180
-                    }
-                    onSwapDirection()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.left.arrow.right")
-                            .font(.system(size: 10, weight: .bold))
-                            .rotationEffect(.degrees(swapIconRotation))
-                        Text("Swap")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Color.primary.opacity(0.07), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Swap direction for \(route.title)")
+                        Button {
+                            HapticFeedback.playImpact(style: .medium)
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                                swapIconRotation += 180
+                            }
+                            onSwapDirection()
+                        } label: {
+                            Image(systemName: "arrow.left.arrow.right")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .rotationEffect(.degrees(swapIconRotation))
+                                .frame(width: 26, height: 26)
+                                .background(Color.primary.opacity(0.07), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Swap direction for \(route.title)")
 
-                Text(route.transitMethod.rawValue)
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(routeLineColor, in: Capsule())
+                        Button(action: onTapCard) {
+                            HStack(spacing: 6) {
+                                Text(shortLineNumber)
+                                    .font(.system(size: 11, weight: .heavy, design: .rounded))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 20, height: 20)
+                                    .background(routeLineColor, in: Circle())
 
-                if let directionTitle = route.plan?.directionTitle {
-                    Text(directionTitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .contentTransition(.interpolate)
-                        .animation(.smooth(duration: 0.28), value: directionTitle)
-                }
+                                if displaySymbol != .default {
+                                    switch displaySymbol.kind {
+                                    case .systemImage:
+                                        Image(systemName: displaySymbol.value)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(routeLineColor)
+                                    case .emoji:
+                                        Text(displaySymbol.value)
+                                            .font(.caption)
+                                    }
+                                }
 
-                Spacer(minLength: 4)
-            }
-
-            // Tappable main summary area (selects route for map/trip planning without swallowing inner buttons)
-            Button(action: onTapCard) {
-                HStack(alignment: .center, spacing: 12) {
-                    ZStack {
-                        Circle()
-                            .fill(routeLineColor.opacity(0.15))
-                            .frame(width: 42, height: 42)
-                        SavedRouteSymbolView(symbol: displaySymbol)
+                                Text(route.title)
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .contentTransition(.interpolate)
+                                    .animation(.smooth(duration: 0.28), value: route.title)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(route.title)
-                            .font(.headline)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .contentTransition(.interpolate)
-                            .animation(.smooth(duration: 0.28), value: route.title)
-
-                        Text(route.defaultTitle)
+                    Button(action: onTapCard) {
+                        let endpointSummary = "\(SeattleTransitMapCanvas.compactStationName(route.originStationID)) → \(SeattleTransitMapCanvas.compactStationName(route.destinationStationID)) · \(rideMinutes)m ride"
+                        Text(endpointSummary)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                            .padding(.leading, 2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                             .contentTransition(.interpolate)
-                            .animation(.smooth(duration: 0.28), value: route.defaultTitle)
+                            .animation(.smooth(duration: 0.28), value: endpointSummary)
                     }
-
-                    Spacer(minLength: 8)
-
-                    estimatePill
+                    .buttonStyle(.plain)
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
 
-            // Live arrival capsule + dropdown chevron for following arrivals
-            HStack {
-                Button(action: onTapCard) {
-                    HStack {
-                        if let estimate {
-                            Label(estimate.detailText, systemImage: "tram.fill")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .contentTransition(.numericText())
-                                .animation(.smooth(duration: 0.28), value: estimate.detailText)
-                            Spacer()
-                            Text("Next at \(estimate.arrival.clockTimeText)")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .contentTransition(.numericText())
-                                .animation(.smooth(duration: 0.28), value: estimate.arrival.clockTimeText)
-                        } else if let errorMessage {
-                            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.orange)
-                            Spacer()
-                        } else if isLoading {
-                            HStack(spacing: 6) {
-                                ProgressView()
-                                    .controlSize(.small)
-                                Text("Updating live estimate...")
+                Spacer(minLength: 6)
+
+                heroCountdownColumn
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+
+            Divider()
+                .opacity(0.45)
+
+            // Row 2: 1-Tap Watchable Upcoming Train Chips + Compact Plan Pill
+            HStack(spacing: 6) {
+                if let estimate {
+                    let displayedTrains = SavedRouteSchedulePlanner.collapsedWatchRowTrains(
+                        upcomingArrivals: estimate.upcomingArrivals,
+                        watchedTrain: watchedRouteTrain
+                    )
+                    HStack(spacing: 6) {
+                        Text("Watch:")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+
+                        ForEach(displayedTrains, id: \.stableWatchKey) { train in
+                            let mins = train.minutesUntilArrival
+                            let chipLabel = mins <= 0 ? "Now" : "\(mins)m"
+                            let isWatched = isEstimateFreshForRoute && watchStore.isWatchingSavedRouteArrival(train, route: route)
+
+                            Button {
+                                guard isEstimateFreshForRoute else { return }
+                                watchStore.toggleSavedRouteWatch(
+                                    arrival: train,
+                                    route: route,
+                                    rideMinutes: rideMinutes,
+                                    isPro: subscriptionManager.isPro
+                                )
+                            } label: {
+                                HStack(spacing: 3) {
+                                    if isWatched {
+                                        Image(systemName: "bell.badge.fill")
+                                            .font(.system(size: 9, weight: .bold))
+                                    }
+                                    Text(chipLabel)
+                                        .font(.caption.weight(.bold))
+                                        .monospacedDigit()
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                        .contentTransition(.numericText())
+                                        .animation(.smooth(duration: 0.28), value: chipLabel)
+                                }
+                                .foregroundStyle(isWatched ? .white : .primary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4.5)
+                                .background(
+                                    isWatched
+                                        ? AnyShapeStyle(Color.green)
+                                        : AnyShapeStyle(Color.primary.opacity(0.075)),
+                                    in: Capsule()
+                                )
+                                .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!isEstimateFreshForRoute)
+                            .accessibilityLabel("Watch train in \(chipLabel)")
+                        }
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
+                    .opacity(isEstimateFreshForRoute ? 1.0 : 0.45)
+
+                    Spacer(minLength: 4)
+                        .frame(minHeight: 24)
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: onTapCard)
+                } else {
+                    Button(action: onTapCard) {
+                        HStack(spacing: 4) {
+                            if let errorMessage {
+                                Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                                    .lineLimit(1)
+                            } else if isLoading {
+                                HStack(spacing: 6) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text("Updating live estimate...")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } else {
+                                Text("Tap to view route on map")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
-                            Spacer()
-                        } else {
-                            Text("Tap to view upcoming trains on map")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
+                            Spacer(minLength: 0)
                         }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                if let estimate, estimate.upcomingArrivals.count > 1 {
-                    Button {
-                        HapticFeedback.playImpact(style: .light)
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            isShowingFollowingArrivals.toggle()
-                        }
-                    } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.secondary)
-                            .rotationEffect(.degrees(isShowingFollowingArrivals ? 180 : 0))
-                            .padding(6)
-                            .contentShape(Rectangle())
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(isShowingFollowingArrivals ? "Hide following arrivals" : "Show following arrivals")
                 }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .liquidGlassCapsule(interactive: false)
 
-            if isShowingFollowingArrivals,
-               let estimate,
-               estimate.upcomingArrivals.count > 1 {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(estimate.upcomingArrivals.dropFirst().enumerated()), id: \.offset) { _, following in
-                        HStack {
-                            Text(route.plan?.directionTitle ?? route.transitMethod.rawValue)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            Spacer()
-                            Text("\(following.minutesUntilArrival) min · \(following.clockTimeText)")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.primary)
+                Button {
+                    HapticFeedback.playImpact(style: .light)
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                        if !isPlanAheadExpanded {
+                            prepareInitialTargetTimeIfNeeded()
                         }
+                        isPlanAheadExpanded.toggle()
                     }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("Plan")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .rotationEffect(.degrees(isPlanAheadExpanded ? 180 : 0))
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5.5)
+                    .background(Color.primary.opacity(0.08), in: Capsule())
+                    .fixedSize(horizontal: true, vertical: false)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(Color(.tertiarySystemBackground).opacity(0.8), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .buttonStyle(.plain)
+                .accessibilityLabel(isPlanAheadExpanded ? "Collapse Leave At and Arrive By planner" : "Expand Leave At and Arrive By planner")
+            }
+
+            if isPlanAheadExpanded {
+                SavedRoutePlanAheadDrawer(
+                    route: route,
+                    baseArrivals: estimate?.upcomingArrivals ?? [],
+                    rideMinutes: rideMinutes,
+                    lineColor: routeLineColor,
+                    isEstimateFreshForRoute: isEstimateFreshForRoute,
+                    planMode: $planMode,
+                    targetTime: $targetTime,
+                    selectedPriorTrainKey: $selectedPriorTrainKey
+                )
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
+        }
+        .onChange(of: route.id) {
+            isPlanAheadExpanded = false
+            hasInitializedTargetTime = false
+            selectedPriorTrainKey = nil
         }
         .padding(16)
         .background(
             LinearGradient(
                 colors: [
                     Color(.secondarySystemBackground),
-                    routeLineColor.opacity(isSelectedHighlight ? 0.15 : 0.08),
+                    routeLineColor.opacity(isSelectedHighlight ? 0.14 : 0.07),
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -317,27 +396,91 @@ struct SavedRouteCard: View {
     }
 
     @ViewBuilder
-    private var estimatePill: some View {
-        if let estimate {
-            VStack(alignment: .trailing, spacing: 1) {
-                Text(estimate.totalMinutesText)
-                    .font(.title3.bold())
-                    .foregroundStyle(.primary)
-                    .contentTransition(.numericText())
-                    .animation(.smooth(duration: 0.25), value: estimate.totalMinutesText)
-                Text("TOTAL")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.secondary)
+    private var heroCountdownColumn: some View {
+        if let heroTrain = watchedRouteTrain ?? estimate?.arrival {
+            let mins = heroTrain.minutesUntilArrival
+            let waitStr = mins <= 0 ? "Now" : "\(mins) min"
+            let destTime = heroTrain.effectiveArrivalDate.addingTimeInterval(Double(rideMinutes * 60))
+            let etaStr = "ETA \(destTime.formatted(date: .omitted, time: .shortened))"
+            let isWatched = isEstimateFreshForRoute && watchStore.isWatchingSavedRouteArrival(heroTrain, route: route)
+
+            Button {
+                guard isEstimateFreshForRoute else { return }
+                watchStore.toggleSavedRouteWatch(
+                    arrival: heroTrain,
+                    route: route,
+                    rideMinutes: rideMinutes,
+                    isPro: subscriptionManager.isPro
+                )
+            } label: {
+                VStack(alignment: .trailing, spacing: 1) {
+                    HStack(spacing: 4) {
+                        if isWatched {
+                            Image(systemName: "bell.badge.fill")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                        }
+                        Text(waitStr)
+                            .font(.title3.weight(.heavy))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .foregroundStyle(isWatched ? .white : routeLineColor)
+                            .contentTransition(.numericText())
+                            .animation(.smooth(duration: 0.28), value: waitStr)
+                    }
+
+                    Text(etaStr)
+                        .font(.caption2.weight(.medium))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .foregroundStyle(isWatched ? .white.opacity(0.9) : .secondary)
+                        .contentTransition(.numericText())
+                        .animation(.smooth(duration: 0.28), value: etaStr)
+                }
+                .padding(.horizontal, isWatched ? 10 : 2)
+                .padding(.vertical, isWatched ? 5 : 0)
+                .background {
+                    if isWatched {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color.green)
+                    }
+                }
+                .opacity(isEstimateFreshForRoute ? 1.0 : 0.45)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .liquidGlassCapsule(interactive: false)
+            .buttonStyle(.plain)
+            .disabled(!isEstimateFreshForRoute)
+            .accessibilityLabel("\(waitStr), \(etaStr). Tap to toggle departure alert.")
         } else {
-            Image(systemName: isLoading ? "clock.arrow.circlepath" : "clock.badge.exclamationmark")
-                .font(.subheadline)
-                .foregroundStyle(isLoading ? Color.secondary : Color.orange)
-                .padding(10)
-                .liquidGlassCircle(interactive: false)
+            Button(action: onTapCard) {
+                Image(systemName: isLoading ? "clock.arrow.circlepath" : "clock.badge.exclamationmark")
+                    .font(.subheadline)
+                    .foregroundStyle(isLoading ? Color.secondary : Color.orange)
+                    .padding(.top, 4)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func prepareInitialTargetTimeIfNeeded() {
+        if let watched = watchedRouteTrain {
+            if planMode == .arriveBy {
+                targetTime = watched.effectiveArrivalDate.addingTimeInterval(Double(rideMinutes * 60))
+            } else {
+                targetTime = watched.effectiveArrivalDate
+            }
+            hasInitializedTargetTime = true
+            return
+        }
+
+        if !hasInitializedTargetTime || targetTime < Date.now {
+            if planMode == .arriveBy {
+                targetTime = Date.now.addingTimeInterval(Double((rideMinutes + 25) * 60))
+            } else {
+                targetTime = Date.now.addingTimeInterval(30 * 60)
+            }
+            hasInitializedTargetTime = true
         }
     }
 

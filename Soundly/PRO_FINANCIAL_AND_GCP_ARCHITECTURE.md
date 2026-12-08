@@ -6,15 +6,15 @@ This document covers the complete financial, operational, and backend engineerin
 
 ## 1. Pricing Psychology, Commission & GCP Unit Economics
 
-### 1.1 Recommended Pricing & Tier Anchoring
+### 1.1 Recommended Pricing, Free Trials & Tier Anchoring
 
-Raising both **Annual** and **Commuter Unlock (Lifetime)** improves unit economics and prevents your one-time purchase from cannibalizing recurring annual revenue:
+Pairing a high-conversion **$9.99/yr** commuter rate (with a **1-Month Free** baseline trial + **3–6 Month Free** Seattle Launch Offer Codes) against an impulse-friendly **$0.99/mo** tier and a **$39.99** Lifetime anchor maximizes adoption, habit formation, and recurring Annual ARR:
 
 | Tier | Product ID | Retail Price | Net Proceeds (15% Apple SBP*) | Net Proceeds (30% Standard) | Strategic Role |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Monthly** | `net.rozar.soundly.pro.monthly` | **$2.99 / mo** | **$2.54 / mo** | $2.09 / mo | Price anchor ($35.88/yr). Ideal for tourists, interns, or summer visitors. |
-| **Annual** | `net.rozar.soundly.pro.annual` | **$14.99 / yr** | **$12.74 / yr** | $10.49 / yr | **Primary conversion target ("Save 58%").** Works out to **$1.25/mo**—less than half of a single $3.00 Sound Transit Link fare per month. |
-| **Commuter Unlock (Lifetime)** | `net.rozar.soundly.pro.lifetime` | **$39.99 once** *(or $44.99)* | **$33.99** *(or $38.24)* | $27.99 *(or $31.49)* | **~2.7x–3.0x Annual.** In consumer utility apps, median subscriber LTV is ~1.8–2.4 years. Pricing Lifetime below 2.5x Annual loses money on your most loyal riders; $39.99–$44.99 captures 2.7–3 years of LTV upfront. |
+| **Soundly Pro: Explorer (Monthly)** | `net.rozar.soundly.pro.monthly` | **$0.99 / mo** | **$0.84 / mo** | $0.69 / mo | Under-$1 impulse entry tier ($11.88/yr; no baseline trial). Catches visitors and casual riders. |
+| **Soundly Pro: Commuter (Annual)** | `net.rozar.soundly.pro.annual` | **$9.99 / yr** | **$8.49 / yr** | $6.99 / yr | **Primary conversion target ("2 Months Free" + 1-Month Free baseline trial; 3–6 Mo Free Seattle Launch Offer Code).** Works out to **$0.83/mo**—less than a third of a single $3.00 Link fare per month. |
+| **Soundly Pro: Emerald (Lifetime)** | `net.rozar.soundly.pro.emerald` | **$39.99 once** | **$33.99** | $27.99 | **4.0x Annual anchor.** Makes $9.99/yr look like an instant bargain while capturing ~4 years of LTV upfront from die-hard supporters. |
 
 *\*Enroll in the **Apple App Store Small Business Program** before your first sale. Any developer earning under $1M USD/year in net App Store proceeds qualifies for a **15% commission** instead of 30% from Day 1 (including Non-Consumable Lifetime unlocks and Year-1 subscriptions).*
 
@@ -30,7 +30,7 @@ Your current `functions/main.py` runs in `us-west1` with a 20-second in-memory p
 - **GCP Cost per Heavy Pro User / Month:**
   - Cloud Functions (`us-west1`, 256MB, ~80ms avg with cache hits): ~15,660 invocations ≈ **$0.008 / month** ($0.096 / year)—and shared across riders at popular stops like Westlake/UW due to the 20s cache!
   - Firestore + Secret Manager + BigQuery event logging: **< $0.002 / month**
-  - **Total variable GCP cost per heavy Pro user:** **~$0.12 / year** against **$12.74/yr net revenue (>99% gross margin)**.
+  - **Total variable GCP cost per heavy Pro user:** **~$0.12 / year** against **$8.49/yr net revenue (~98.6% gross margin)**.
 - **Lifetime User Runway:** Even at **$0.12/yr** in GCP usage, a **$33.99 net** Lifetime unlock funds **280+ years** of server calls for that user.
 - **Cost Guardrail to Add:** Add lightweight per-IP/per-client rate limiting or Firebase App Check on `get_arrivals` so a rogue script cannot spoof `5s` polling 24/7 outside the app.
 
@@ -166,7 +166,7 @@ Apple is the Merchant of Record: users request refunds at `reportaproblem.apple.
 
 In Apple's App Store architecture, **Auto-Renewable Subscriptions** (`monthly`, `annual`) and **Non-Consumables** (`lifetime`) live in separate buckets.
 
-- **The Trap:** If a user currently on `$2.99/mo` taps "Upgrade to Commuter Lifetime ($39.99)", Apple **will NOT automatically cancel their `$2.99/mo` subscription!** They will pay $39.99 today *and* keep getting charged $2.99 every month until they notice and get angry.
+- **The Trap:** If a user currently on `$0.99/mo` taps "Upgrade to Commuter Lifetime ($39.99)", Apple **will NOT automatically cancel their `$0.99/mo` subscription!** They will pay $39.99 today *and* keep getting charged $0.99 every month until they notice and get angry.
 - **How We Prevent It:**
   1. **Before Purchase:** If `subscriptionManager.activePlan` is `.monthly` or `.annual` with `autoRenewEnabled == true`, selecting `Lifetime` shows a clear notice: *"Buying Commuter Lifetime unlocks Soundly Pro forever. Right after purchase, tap 'Manage Subscription' to turn off auto-renew on your current plan so Apple doesn't bill you again."*
   2. **Immediately After Lifetime Purchase:** Automatically present a confirmation sheet with a one-tap **"Cancel Recurring Billing in App Store"** button (`manageSubscriptionsSheet(isPresented:)`), and keep a reminder banner in `AccountView` if `entitlements/{uid}` detects both `lifetime` + an `autoRenewEnabled == true` subscription!
@@ -178,7 +178,7 @@ Ensure `monthly` and `annual` are in the **same Subscription Group** in App Stor
 - **Level 2:** `net.rozar.soundly.pro.monthly`
 
 With that ranking:
-- **Monthly → Annual (Upgrade):** Takes effect **immediately**. Apple charges $14.99 and automatically refunds the prorated unused portion of the $2.99 month.
+- **Monthly → Annual (Upgrade):** Takes effect **immediately**. Apple charges $9.99 and automatically refunds the prorated unused portion of the $0.99 month.
 - **Annual → Monthly (Downgrade):** Takes effect **at the end of the current annual billing cycle** (`DID_CHANGE_RENEWAL_PREF`). Do not downgrade their UI label until the annual `expirationDate` passes.
 
 ### 3.5 Multi-Account, Shared Device, Family Sharing & Pending Purchases
@@ -188,9 +188,9 @@ With that ranking:
 | **Account Switching on Same iPhone** | User A buys Pro, signs out of Soundly, User B signs into Soundly on the same phone; `Transaction.currentEntitlements` still sees Apple ID's receipt and syncs Pro onto User B! | Compare `transaction.appAccountToken` against `UUIDv5(currentUser.uid)`. Only bind/upload a StoreKit receipt to Firestore if `appAccountToken == nil` (legacy) or matches `currentUser.uid`. |
 | **`originalTransactionId` Collision** | Two Firebase UIDs try to claim the same Apple `originalTransactionId` via `/sync_entitlement`. | Index `originalTransactionId` in `entitlements`. Only the UID matching `appAccountToken` (or the first claimant if `appAccountToken` was nil, with controlled transfer rules) owns that subscription in Firestore. |
 | **Ask to Buy / Deferred Payment** | Teen/family account taps Buy; `product.purchase()` returns `.pending` awaiting parent approval. | Show *"Purchase pending approval — Soundly Pro will unlock automatically once approved."* Keep `Transaction.updates` running at app launch in `SoundlyApp.init()` so approval hours later finishes the transaction (`transaction.finish()`) and unlocks Pro. |
-| **Family Sharing** | Enabling Family Sharing lets up to 6 household members share one $14.99/yr or $39.99 unlock. | **Recommend keeping Family Sharing OFF** at $14.99/yr (or only enabling if you introduce a $24.99/yr "Household" tier later). If ever enabled, note `transaction.ownershipType == .familyShared`—revoked if they leave the family (`REVOKE`). |
+| **Family Sharing** | Enabling Family Sharing lets up to 6 household members share one $9.99/yr or $39.99 unlock. | **Recommend keeping Family Sharing OFF** at $9.99/yr (or only enabling if you introduce a $19.99/yr "Household" tier later). If ever enabled, note `transaction.ownershipType == .familyShared`—revoked if they leave the family (`REVOKE`). |
 | **Sandbox vs. Production Spoofing** | A TestFlight or Xcode user sends a `Sandbox` signed JWS to production `/sync_entitlement` for $0. | Check `decoded.environment`: in production Firestore, store sandbox tests under `sandboxEntitlement` or ignore `Sandbox` unless `request.auth.token.email` is on your admin allowlist. |
-| **Price Increases Later** | Raising Annual from $14.99 → $19.99 in Year 2. | Apple requires explicit user consent (`PRICE_INCREASE` / `PENDING`) if raising by >50% or >$5/mo; smaller infrequent increases only notify users. Track `PRICE_INCREASE` webhooks to monitor opt-outs. |
+| **Price Increases Later** | Raising Annual from $9.99 → $14.99 in Year 2. | Apple requires explicit user consent (`PRICE_INCREASE` / `PENDING`) if raising by >50% or >$5/mo; smaller infrequent increases only notify users. Track `PRICE_INCREASE` webhooks to monitor opt-outs. |
 
 ---
 
@@ -209,8 +209,9 @@ Here are the mechanisms analyzed below (**A & B selected**; C & D retained for r
 Apple lets you generate up to **1,000,000 Offer Codes per quarter** in App Store Connect for `monthly` or `annual` subscriptions—either **Custom Codes** (e.g., `SEATTLEVIP`, `FRIENDS50`) or **One-Time Use Codes** (unique link per person so it can't be leaked on Reddit).
 
 - **What you can offer:**
-  - **Reduced VIP Pricing:** e.g., **$4.99/year** (instead of $14.99/yr) for 1 year or multiple years (*Pay as you go* or *Pay up front*).
-  - **Free VIP Period:** e.g., **3 months, 6 months, or 1 full year FREE** before standard renewal (which they can cancel anytime).
+  - **Seattle Launch Bonus (3–6 Months Free):** Custom codes (`SEATTLE` = 3 months free, `SEATTLE6` = 6 months free, with *Combine with Introductory Offer = No*) before standard $9.99/yr renewal.
+  - **Reduced VIP Pricing:** e.g., **$4.99/year** (instead of $9.99/yr) for 1 year or multiple years (*Pay as you go* or *Pay up front*).
+  - **Free VIP Period:** e.g., **1 full year FREE** (`SOUNDLYVIPFREE`) before standard renewal (which they can cancel anytime).
 - **Direct Clickable Link You Text/Email to VIPs:**
   ```text
   https://apps.apple.com/redeem?ctx=offercodes&id=<YOUR_APP_STORE_ID>&code=<VIP_CODE>
@@ -223,14 +224,14 @@ Apple lets you generate up to **1,000,000 Offer Codes per quarter** in App Store
 
 ### Mechanism B: App Store Promo Codes *(Best for $0.00 Permanent Lifetime Links — Up to 100 VIPs)*
 
-In App Store Connect (*Services → Promo Codes*), Apple gives you **100 Promo Codes per In-App Purchase product** (resets every 6 months / app version), **including Non-Consumables (`net.rozar.soundly.pro.lifetime`)**!
+In App Store Connect (*Services → Promo Codes*), Apple gives you **100 Promo Codes per In-App Purchase product** (resets every 6 months / app version), **including Non-Consumables (`net.rozar.soundly.pro.emerald`)**!
 
 - **Direct Clickable Link You Send to VIPs:**
   ```text
   https://apps.apple.com/redeem?code=<12_CHAR_APPLE_PROMO_CODE>
   ```
 - **Why this is great for your inner circle (<100 people):**
-  - Grants a **real, permanent StoreKit 2 `net.rozar.soundly.pro.lifetime` receipt** tied to their Apple ID forever for **$0.00**.
+  - Grants a **real, permanent StoreKit 2 `net.rozar.soundly.pro.emerald` receipt** tied to their Apple ID forever for **$0.00**.
   - Works offline, survives phone upgrades, requires zero custom code, and shows `offerType` / promo attribution in receipts.
   - *Note:* Apple disables App Store ratings/reviews for users who redeemed an App Store Promo Code (to prevent review manipulation).
 
@@ -284,9 +285,9 @@ If you have >100 VIPs (beta testers, Sound Transit staff, press, friends) who yo
 
 - [ ] **Apple Agreements & Small Business Program:** Complete Paid Apps Agreement, W-9, and bank account in App Store Connect; apply for the **15% Small Business Program**.
 - [ ] **Create Products in App Store Connect:**
-  - Subscription Group `Soundly Pro`: `net.rozar.soundly.pro.annual` ($14.99, Rank 1) and `net.rozar.soundly.pro.monthly` ($2.99, Rank 2).
+  - Subscription Group `Soundly Pro`: `net.rozar.soundly.pro.annual` ($9.99, Rank 1, 1-Month Free Introductory Offer) and `net.rozar.soundly.pro.monthly` ($0.99, Rank 2).
   - Enable **Billing Grace Period** (All Renewals).
-  - Non-Consumable IAP: `net.rozar.soundly.pro.lifetime` ($39.99).
+  - Non-Consumable IAP: `net.rozar.soundly.pro.emerald` ($39.99).
 - [ ] **Generate Apple IAP `.p8` Key:** Store `APPLE_IAP_PRIVATE_KEY`, `APPLE_IAP_KEY_ID`, and `APPLE_IAP_ISSUER_ID` in GCP Secret Manager (`firebase functions:secrets:set ...`).
 - [ ] **Update `firestore.rules`:** Add read-only owner rule for `entitlements/{userId}` and deny all client access to `billing_events/{eventId}` *(author via `firestore-rules-author`)*.
 - [ ] **Deploy GCP Billing Functions (`functions/main.py` / `functions/billing.py` in `us-west1`):**

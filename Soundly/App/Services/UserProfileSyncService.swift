@@ -26,41 +26,48 @@ enum CloudSyncState: Equatable {
     }
 }
 
+/// Captures Tier 1 (Account-Owned Domain Data) and Tier 2 (Synced User Preferences) for `users/{uid}`.
+///
+/// Architecture notes:
+/// - Profile pictures are stored separately in `users/{uid}/media/avatar` (and per-UID disk cache) so
+///   `users/{uid}` stays `< 1 KB` on every preference or route sync.
+/// - Tier 3 device-only settings (`selectedAppIcon`, `widgetTrainStyle`, `hapticsEnabled`, and on-device
+///   Ride Stats) stay on the physical device and are never overwritten by cloud snapshots.
 struct UserPreferencesSnapshot: Equatable, Sendable {
     static let allowedTransitMethods: Set<String> = ["1 Line", "2 Line", "All Rail"]
     static let allowedAppThemes: Set<String> = ["System", "Light", "Dark"]
     static let allowedDistanceUnits: Set<String> = ["miles", "kilometers"]
+    static let allowedDepartureLeadMinutes: Set<Int> = Set(SharedStore.allowedDepartureLeadMinutes)
     static let allowedRefreshIntervals: Set<Int> = [0, 5, 10, 30, 60]
     static let allowedDismissDelays: Set<Int> = [0, 60, 120, 300, 600]
     static let maxSavedRoutesJsonLength = 16_384
-    static let maxAvatarBase64Length = 98_304
 
+    // Tier 1: Account-Owned Data
     var selectedStationID: String
     var selectedStopID: String
     var selectedStopName: String
     var selectedNorthboundStopID: String
     var selectedSouthboundStopID: String
     var selectedTransitMethod: String
+    var savedRoutesJson: String
+
+    // Tier 2: Synced User Preferences
     var appTheme: String
     var distanceUnit: String
-    var hapticsEnabled: Bool
+    var departureAlertLeadMinutes: Int
     var autoRefreshInterval: Int
     var liveActivityDismissDelay: Int
-    var savedRoutesJson: String
-    var avatarBase64: String
 
     static func from(defaults: UserDefaults = SharedStore.defaults) -> UserPreferencesSnapshot {
         let rawMethod = defaults.string(forKey: SharedStore.selectedTransitMethodKey) ?? TransitMethod.line1.rawValue
         let rawTheme = defaults.string(forKey: SharedStore.appThemeKey) ?? AppTheme.system.rawValue
         let rawDistance = defaults.string(forKey: SharedStore.distanceUnitKey) ?? "miles"
-        let hasHapticsKey = defaults.object(forKey: SharedStore.hapticsEnabledKey) != nil
-        let rawHaptics = hasHapticsKey ? defaults.bool(forKey: SharedStore.hapticsEnabledKey) : true
+        let rawLead = SharedStore.effectiveDepartureAlertLeadMinutes(in: defaults)
         let hasRefreshKey = defaults.object(forKey: SharedStore.autoRefreshIntervalKey) != nil
         let rawRefresh = hasRefreshKey ? defaults.integer(forKey: SharedStore.autoRefreshIntervalKey) : 30
         let hasDismissKey = defaults.object(forKey: SharedStore.liveActivityDismissDelayKey) != nil
         let rawDismiss = hasDismissKey ? defaults.integer(forKey: SharedStore.liveActivityDismissDelayKey) : 120
         let rawRoutes = defaults.string(forKey: SharedStore.savedRoutesKey) ?? "[]"
-        let rawAvatar = defaults.string(forKey: SharedStore.profileAvatarBase64Key) ?? ""
 
         return UserPreferencesSnapshot(
             selectedStationID: String((defaults.string(forKey: SharedStore.selectedStationIDKey) ?? "").prefix(80)),
@@ -69,13 +76,12 @@ struct UserPreferencesSnapshot: Equatable, Sendable {
             selectedNorthboundStopID: String((defaults.string(forKey: SharedStore.selectedNorthboundStopIDKey) ?? "").prefix(40)),
             selectedSouthboundStopID: String((defaults.string(forKey: SharedStore.selectedSouthboundStopIDKey) ?? "").prefix(40)),
             selectedTransitMethod: allowedTransitMethods.contains(rawMethod) ? rawMethod : TransitMethod.line1.rawValue,
+            savedRoutesJson: normalizeSavedRoutesJson(rawRoutes),
             appTheme: allowedAppThemes.contains(rawTheme) ? rawTheme : AppTheme.system.rawValue,
             distanceUnit: allowedDistanceUnits.contains(rawDistance) ? rawDistance : "miles",
-            hapticsEnabled: rawHaptics,
+            departureAlertLeadMinutes: allowedDepartureLeadMinutes.contains(rawLead) ? rawLead : SharedStore.defaultDepartureLeadMinutes,
             autoRefreshInterval: allowedRefreshIntervals.contains(rawRefresh) ? rawRefresh : 30,
-            liveActivityDismissDelay: allowedDismissDelays.contains(rawDismiss) ? rawDismiss : 120,
-            savedRoutesJson: normalizeSavedRoutesJson(rawRoutes),
-            avatarBase64: rawAvatar.count <= maxAvatarBase64Length ? rawAvatar : ""
+            liveActivityDismissDelay: allowedDismissDelays.contains(rawDismiss) ? rawDismiss : 120
         )
     }
 
@@ -88,14 +94,13 @@ struct UserPreferencesSnapshot: Equatable, Sendable {
               let selectedTransitMethod = data["selectedTransitMethod"] as? String,
               let appTheme = data["appTheme"] as? String,
               let distanceUnit = data["distanceUnit"] as? String,
-              let hapticsEnabled = data["hapticsEnabled"] as? Bool,
               let autoRefreshInterval = data["autoRefreshInterval"] as? Int,
               let liveActivityDismissDelay = data["liveActivityDismissDelay"] as? Int,
               let savedRoutesJson = data["savedRoutesJson"] as? String else {
             return nil
         }
 
-        let rawAvatar = data["avatarBase64"] as? String ?? ""
+        let rawLead = (data["departureAlertLeadMinutes"] as? Int) ?? SharedStore.defaultDepartureLeadMinutes
 
         return UserPreferencesSnapshot(
             selectedStationID: String(selectedStationID.prefix(80)),
@@ -104,13 +109,12 @@ struct UserPreferencesSnapshot: Equatable, Sendable {
             selectedNorthboundStopID: String(selectedNorthboundStopID.prefix(40)),
             selectedSouthboundStopID: String(selectedSouthboundStopID.prefix(40)),
             selectedTransitMethod: allowedTransitMethods.contains(selectedTransitMethod) ? selectedTransitMethod : TransitMethod.line1.rawValue,
+            savedRoutesJson: normalizeSavedRoutesJson(savedRoutesJson),
             appTheme: allowedAppThemes.contains(appTheme) ? appTheme : AppTheme.system.rawValue,
             distanceUnit: allowedDistanceUnits.contains(distanceUnit) ? distanceUnit : "miles",
-            hapticsEnabled: hapticsEnabled,
+            departureAlertLeadMinutes: allowedDepartureLeadMinutes.contains(rawLead) ? rawLead : SharedStore.defaultDepartureLeadMinutes,
             autoRefreshInterval: allowedRefreshIntervals.contains(autoRefreshInterval) ? autoRefreshInterval : 30,
-            liveActivityDismissDelay: allowedDismissDelays.contains(liveActivityDismissDelay) ? liveActivityDismissDelay : 120,
-            savedRoutesJson: normalizeSavedRoutesJson(savedRoutesJson),
-            avatarBase64: rawAvatar.count <= maxAvatarBase64Length ? rawAvatar : ""
+            liveActivityDismissDelay: allowedDismissDelays.contains(liveActivityDismissDelay) ? liveActivityDismissDelay : 120
         )
     }
 
@@ -121,17 +125,23 @@ struct UserPreferencesSnapshot: Equatable, Sendable {
         defaults.set(selectedNorthboundStopID, forKey: SharedStore.selectedNorthboundStopIDKey)
         defaults.set(selectedSouthboundStopID, forKey: SharedStore.selectedSouthboundStopIDKey)
         defaults.set(selectedTransitMethod, forKey: SharedStore.selectedTransitMethodKey)
+        defaults.set(savedRoutesJson, forKey: SharedStore.savedRoutesKey)
         defaults.set(appTheme, forKey: SharedStore.appThemeKey)
         defaults.set(distanceUnit, forKey: SharedStore.distanceUnitKey)
-        defaults.set(hapticsEnabled, forKey: SharedStore.hapticsEnabledKey)
+        defaults.set(departureAlertLeadMinutes, forKey: SharedStore.departureAlertLeadMinutesKey)
         defaults.set(autoRefreshInterval, forKey: SharedStore.autoRefreshIntervalKey)
         defaults.set(liveActivityDismissDelay, forKey: SharedStore.liveActivityDismissDelayKey)
-        defaults.set(savedRoutesJson, forKey: SharedStore.savedRoutesKey)
-        defaults.set(avatarBase64, forKey: SharedStore.profileAvatarBase64Key)
+
+        if let activeUID = SharedStore.activeSignedInUID(in: defaults) {
+            SharedStore.persistActiveSessionToUserScope(uid: activeUID, in: defaults)
+        }
     }
 
-    func firestoreMutableFields(for user: AuthUser) -> [String: Any] {
-        [
+    func firestoreMutableFields(
+        for user: AuthUser,
+        stripLegacyInlineAvatar: Bool = false
+    ) -> [String: Any] {
+        var fields: [String: Any] = [
             "email": user.email,
             "displayName": AuthInputValidator.normalizeDisplayName(user.displayName),
             "selectedStationID": selectedStationID,
@@ -142,17 +152,20 @@ struct UserPreferencesSnapshot: Equatable, Sendable {
             "selectedTransitMethod": selectedTransitMethod,
             "appTheme": appTheme,
             "distanceUnit": distanceUnit,
-            "hapticsEnabled": hapticsEnabled,
+            "departureAlertLeadMinutes": departureAlertLeadMinutes,
             "autoRefreshInterval": autoRefreshInterval,
             "liveActivityDismissDelay": liveActivityDismissDelay,
             "savedRoutesJson": savedRoutesJson,
-            "avatarBase64": avatarBase64,
             "updatedAt": FieldValue.serverTimestamp(),
         ]
+        if stripLegacyInlineAvatar {
+            fields["avatarBase64"] = FieldValue.delete()
+        }
+        return fields
     }
 
     func firestoreCreateFields(for user: AuthUser) -> [String: Any] {
-        var fields = firestoreMutableFields(for: user)
+        var fields = firestoreMutableFields(for: user, stripLegacyInlineAvatar: false)
         fields["uid"] = user.uid
         fields["createdAt"] = FieldValue.serverTimestamp()
         return fields
@@ -175,59 +188,307 @@ struct UserPreferencesSnapshot: Equatable, Sendable {
 final class UserProfileSyncService {
     private(set) var syncState: CloudSyncState = .idle
     private(set) var isApplyingRemoteSnapshot = false
+    /// Active signed-in user's custom profile picture Base64 (backed by per-UID disk cache + `users/{uid}/media/avatar`).
+    private(set) var currentAvatarBase64: String = ""
+    /// True only after initial cloud pull/seed completes for `activeUID`, enforcing pull-before-push safety.
+    private(set) var isHydratedForActiveUser = false
 
     @ObservationIgnored private nonisolated(unsafe) var listenerHandle: ListenerRegistration?
-    private var activeUID: String?
-    private var lastSyncedSnapshot: UserPreferencesSnapshot?
+    @ObservationIgnored private nonisolated(unsafe) var avatarListenerHandle: ListenerRegistration?
+    @ObservationIgnored private(set) var activeUID: String?
+    @ObservationIgnored private var lastSyncedSnapshot: UserPreferencesSnapshot?
+    @ObservationIgnored private var lastPushedSnapshot: UserPreferencesSnapshot?
+    @ObservationIgnored private(set) var localMutationGeneration: UInt64 = 0
+    @ObservationIgnored private(set) var syncedGeneration: UInt64 = 0
+    @ObservationIgnored private(set) var inFlightPushCount: Int = 0
+    @ObservationIgnored private var isPushingAvatar = false
+    /// Tracks whether `users/{uid}/media/avatar` exists on Firestore (`nil` until probed) so first-time
+    /// photo uploads use `setData` (`create`) instead of `updateData` (`update`), which fails `isDocOwner()`
+    /// with `PERMISSION_DENIED` when `resource == null`.
+    @ObservationIgnored private var remoteAvatarDocumentExists: Bool?
 
     nonisolated deinit {
         listenerHandle?.remove()
+        avatarListenerHandle?.remove()
+    }
+
+    var hasUnsyncedLocalMutations: Bool {
+        localMutationGeneration > syncedGeneration || inFlightPushCount > 0
+    }
+
+    nonisolated static func hasPendingAvatarUpload(
+        forUID uid: String,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) -> Bool {
+        let trimmed = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return defaults.bool(forKey: SharedStore.scopedKey(SharedStore.avatarPendingCloudUploadKey, forUID: trimmed))
+    }
+
+    nonisolated static func setPendingAvatarUpload(
+        _ isPending: Bool,
+        forUID uid: String,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) {
+        let trimmed = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let key = SharedStore.scopedKey(SharedStore.avatarPendingCloudUploadKey, forUID: trimmed)
+        if isPending {
+            defaults.set(true, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    nonisolated static func hasPendingAvatarDelete(
+        forUID uid: String,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) -> Bool {
+        let trimmed = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return defaults.bool(forKey: SharedStore.scopedKey(SharedStore.avatarPendingCloudDeleteKey, forUID: trimmed))
+    }
+
+    nonisolated static func setPendingAvatarDelete(
+        _ isPending: Bool,
+        forUID uid: String,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) {
+        let trimmed = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let key = SharedStore.scopedKey(SharedStore.avatarPendingCloudDeleteKey, forUID: trimmed)
+        if isPending {
+            defaults.set(true, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    /// Synchronously activates `user.uid`'s local Tier 1 & Tier 2 cache and loads their per-UID local avatar
+    /// before SwiftUI views mount or read `@AppStorage`.
+    func activateLocalSession(
+        for user: AuthUser,
+        in defaults: UserDefaults = SharedStore.defaults,
+        avatarBaseDirectory: URL? = nil
+    ) {
+        if activeUID != user.uid {
+            removeListenersOnly()
+            activeUID = user.uid
+            lastSyncedSnapshot = nil
+            lastPushedSnapshot = nil
+            localMutationGeneration = 0
+            syncedGeneration = 0
+            inFlightPushCount = 0
+            isPushingAvatar = false
+            remoteAvatarDocumentExists = nil
+            isHydratedForActiveUser = false
+            syncState = .idle
+        }
+        SharedStore.activateUserSession(uid: user.uid, in: defaults)
+        currentAvatarBase64 = AvatarImageHelper.loadLocalAvatarBase64(
+            forUID: user.uid,
+            baseDirectory: avatarBaseDirectory
+        )
+    }
+
+    /// Marks that a local preference changed immediately (before debounce), preventing stale Firestore
+    /// snapshot echoes from an earlier selection from reverting rapid back-to-back UI toggles.
+    func noteLocalPreferenceMutation(in defaults: UserDefaults = SharedStore.defaults) {
+        guard !isApplyingRemoteSnapshot else { return }
+        localMutationGeneration &+= 1
+        if let activeUID {
+            SharedStore.persistActiveSessionToUserScope(uid: activeUID, in: defaults)
+        }
+    }
+
+    /// Determines whether an incoming Firestore listener snapshot represents a genuine external update
+    /// rather than a local/in-flight echo that would clobber newer rapid user selections.
+    func shouldApplyIncomingRemoteSnapshot(
+        _ remote: UserPreferencesSnapshot,
+        hasPendingLocalWrites: Bool
+    ) -> Bool {
+        guard !hasPendingLocalWrites else { return false }
+        guard !hasUnsyncedLocalMutations else { return false }
+        if remote == lastSyncedSnapshot || remote == lastPushedSnapshot {
+            return false
+        }
+        return true
+    }
+
+    /// Guards incoming `users/{uid}/media/avatar` listener snapshots so an offline or not-yet-uploaded local
+    /// profile photo is never erased by a `!snapshot.exists` server callback or stale remote snapshot.
+    func shouldApplyIncomingRemoteAvatar(
+        remoteExists: Bool,
+        remoteBase64: String,
+        hasPendingLocalWrites: Bool,
+        forUID uid: String,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) -> Bool {
+        guard !hasPendingLocalWrites, !isPushingAvatar else { return false }
+
+        if Self.hasPendingAvatarUpload(forUID: uid, in: defaults) {
+            if remoteExists && !remoteBase64.isEmpty && remoteBase64 == currentAvatarBase64 {
+                Self.setPendingAvatarUpload(false, forUID: uid, in: defaults)
+            }
+            return false
+        }
+
+        if Self.hasPendingAvatarDelete(forUID: uid, in: defaults) {
+            if !remoteExists {
+                Self.setPendingAvatarDelete(false, forUID: uid, in: defaults)
+            }
+            return false
+        }
+
+        return true
     }
 
     func stopSync() {
-        listenerHandle?.remove()
-        listenerHandle = nil
+        removeListenersOnly()
         activeUID = nil
         lastSyncedSnapshot = nil
+        lastPushedSnapshot = nil
+        localMutationGeneration = 0
+        syncedGeneration = 0
+        inFlightPushCount = 0
+        isPushingAvatar = false
+        remoteAvatarDocumentExists = nil
+        isHydratedForActiveUser = false
+        currentAvatarBase64 = ""
         syncState = .idle
     }
 
-    func bootstrapAndListen(for user: AuthUser) async {
-        guard FirebaseApp.app() != nil else { return }
+    private func removeListenersOnly() {
+        listenerHandle?.remove()
+        listenerHandle = nil
+        avatarListenerHandle?.remove()
+        avatarListenerHandle = nil
+    }
 
-        if activeUID != user.uid {
-            stopSync()
-            activeUID = user.uid
+    func bootstrapAndListen(for user: AuthUser) async {
+        activateLocalSession(for: user)
+
+        guard FirebaseApp.app() != nil else {
+            isHydratedForActiveUser = true
+            return
         }
 
         syncState = .syncing
-        let docRef = Firestore.firestore().collection("users").document(user.uid)
+        let db = Firestore.firestore()
+        let docRef = db.collection("users").document(user.uid)
+        let avatarRef = docRef.collection("media").document("avatar")
+
+        var legacyInlineAvatar = ""
+        var preferencesError: Error?
 
         do {
             let snapshot = try await docRef.getDocument()
-            if snapshot.exists, let data = snapshot.data(), let remote = UserPreferencesSnapshot.from(firestoreData: data) {
-                applyRemotePreferences(remote)
+            guard activeUID == user.uid else { return }
 
-                let remoteEmail = data["email"] as? String ?? ""
-                let remoteDisplayName = data["displayName"] as? String ?? ""
-                if remoteEmail != user.email || remoteDisplayName != user.displayName {
-                    try await docRef.updateData(remote.firestoreMutableFields(for: user))
+            if snapshot.exists, let data = snapshot.data(), let remote = UserPreferencesSnapshot.from(firestoreData: data) {
+                legacyInlineAvatar = (data["avatarBase64"] as? String) ?? ""
+
+                if !hasUnsyncedLocalMutations {
+                    applyRemotePreferences(remote)
+
+                    let remoteEmail = data["email"] as? String ?? ""
+                    let remoteDisplayName = data["displayName"] as? String ?? ""
+                    if remoteEmail != user.email || remoteDisplayName != user.displayName {
+                        try? await docRef.updateData(remote.firestoreMutableFields(for: user))
+                    }
+                } else {
+                    lastSyncedSnapshot = remote
                 }
-                syncState = .synced(.now)
             } else {
                 let localSnapshot = UserPreferencesSnapshot.from()
+                let createGeneration = localMutationGeneration
+                lastPushedSnapshot = localSnapshot
                 try await docRef.setData(localSnapshot.firestoreCreateFields(for: user))
                 lastSyncedSnapshot = localSnapshot
+                syncedGeneration = max(syncedGeneration, createGeneration)
+            }
+        } catch {
+            preferencesError = error
+        }
+
+        guard activeUID == user.uid else { return }
+
+        // Hydrate or flush custom profile avatar independently so a preference error never blocks or wipes avatars.
+        do {
+            let avatarSnap = try await avatarRef.getDocument()
+            guard activeUID == user.uid else { return }
+            remoteAvatarDocumentExists = avatarSnap.exists
+
+            if Self.hasPendingAvatarDelete(forUID: user.uid) {
+                if avatarSnap.exists {
+                    _ = await removeAvatar(for: user)
+                } else {
+                    Self.setPendingAvatarDelete(false, forUID: user.uid)
+                }
+            } else if Self.hasPendingAvatarUpload(forUID: user.uid), !currentAvatarBase64.isEmpty {
+                if !isPushingAvatar {
+                    _ = await pushAvatarToCloud(base64: currentAvatarBase64, for: user)
+                }
+            } else if avatarSnap.exists,
+                      let avatarData = avatarSnap.data(),
+                      let remoteBase64 = avatarData["avatarBase64"] as? String,
+                      !remoteBase64.isEmpty,
+                      remoteBase64.count <= AvatarImageHelper.maxRemoteBase64Length {
+                if !isPushingAvatar {
+                    applyRemoteAvatar(remoteBase64, forUID: user.uid)
+                }
+                if !legacyInlineAvatar.isEmpty {
+                    try? await docRef.updateData([
+                        "avatarBase64": FieldValue.delete(),
+                        "updatedAt": FieldValue.serverTimestamp(),
+                    ])
+                }
+            } else if !legacyInlineAvatar.isEmpty,
+                      legacyInlineAvatar.count <= AvatarImageHelper.maxRemoteBase64Length {
+                // One-time migration from legacy inline `users/{uid}.avatarBase64` -> `users/{uid}/media/avatar`
+                if !isPushingAvatar {
+                    applyRemoteAvatar(legacyInlineAvatar, forUID: user.uid)
+                }
+                do {
+                    try await avatarRef.setData([
+                        "uid": user.uid,
+                        "avatarBase64": legacyInlineAvatar,
+                        "createdAt": FieldValue.serverTimestamp(),
+                        "updatedAt": FieldValue.serverTimestamp(),
+                    ])
+                    remoteAvatarDocumentExists = true
+                    try? await docRef.updateData([
+                        "avatarBase64": FieldValue.delete(),
+                        "updatedAt": FieldValue.serverTimestamp(),
+                    ])
+                } catch {
+                    Self.setPendingAvatarUpload(true, forUID: user.uid)
+                }
+            } else if !currentAvatarBase64.isEmpty && !isPushingAvatar {
+                // Local disk cache had an offline-saved photo that hasn't reached Firestore yet
+                Self.setPendingAvatarUpload(true, forUID: user.uid)
+                _ = await pushAvatarToCloud(base64: currentAvatarBase64, for: user)
+            }
+
+            if let preferencesError {
+                syncState = .error("Cloud sync unavailable: \(preferencesError.localizedDescription)")
+            } else if case .error = syncState {
+                // Keep any avatar push error reported during bootstrap
+            } else {
                 syncState = .synced(.now)
             }
         } catch {
-            syncState = .error("Cloud sync unavailable: \(error.localizedDescription)")
+            let reportedError = preferencesError ?? error
+            syncState = .error("Cloud sync unavailable: \(reportedError.localizedDescription)")
         }
+
+        guard activeUID == user.uid else { return }
+        isHydratedForActiveUser = true
 
         listenerHandle?.remove()
         listenerHandle = docRef.addSnapshotListener { [weak self] snapshot, error in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.activeUID == user.uid else { return }
                 if let error {
                     self.syncState = .error("Cloud sync error: \(error.localizedDescription)")
                     return
@@ -237,35 +498,93 @@ final class UserProfileSyncService {
                       let remote = UserPreferencesSnapshot.from(firestoreData: data) else {
                     return
                 }
-                if remote != self.lastSyncedSnapshot {
+                if self.shouldApplyIncomingRemoteSnapshot(
+                    remote,
+                    hasPendingLocalWrites: snapshot.metadata.hasPendingWrites
+                ) {
                     self.applyRemotePreferences(remote)
                 }
                 self.syncState = .synced(.now)
             }
         }
+
+        avatarListenerHandle?.remove()
+        avatarListenerHandle = avatarRef.addSnapshotListener { [weak self] snapshot, _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.activeUID == user.uid else { return }
+                guard let snapshot, !snapshot.metadata.hasPendingWrites else {
+                    return
+                }
+                self.remoteAvatarDocumentExists = snapshot.exists
+
+                let remoteBase64: String
+                if snapshot.exists,
+                   let data = snapshot.data(),
+                   let raw = data["avatarBase64"] as? String {
+                    guard raw.count <= AvatarImageHelper.maxRemoteBase64Length else { return }
+                    remoteBase64 = raw
+                } else {
+                    remoteBase64 = ""
+                }
+
+                guard self.shouldApplyIncomingRemoteAvatar(
+                    remoteExists: snapshot.exists,
+                    remoteBase64: remoteBase64,
+                    hasPendingLocalWrites: snapshot.metadata.hasPendingWrites,
+                    forUID: user.uid
+                ) else {
+                    return
+                }
+
+                if snapshot.exists, !remoteBase64.isEmpty {
+                    self.applyRemoteAvatar(remoteBase64, forUID: user.uid)
+                } else if !snapshot.exists {
+                    self.applyRemoteAvatar("", forUID: user.uid)
+                }
+            }
+        }
     }
 
     func pushCurrentPreferences(for user: AuthUser, force: Bool = false) async {
+        SharedStore.persistActiveSessionToUserScope(uid: user.uid)
+
         guard FirebaseApp.app() != nil else { return }
         guard !isApplyingRemoteSnapshot else { return }
+        guard force || (activeUID == user.uid && isHydratedForActiveUser) else { return }
 
+        let pushGeneration = localMutationGeneration
         let current = UserPreferencesSnapshot.from()
         if !force, current == lastSyncedSnapshot {
+            syncedGeneration = max(syncedGeneration, pushGeneration)
             return
         }
 
         syncState = .syncing
+        inFlightPushCount += 1
+        lastPushedSnapshot = current
+        defer {
+            inFlightPushCount = max(0, inFlightPushCount - 1)
+        }
+
         let docRef = Firestore.firestore().collection("users").document(user.uid)
 
         do {
-            try await docRef.updateData(current.firestoreMutableFields(for: user))
+            try await docRef.updateData(current.firestoreMutableFields(for: user, stripLegacyInlineAvatar: true))
             lastSyncedSnapshot = current
+            syncedGeneration = max(syncedGeneration, pushGeneration)
             syncState = .synced(.now)
-        } catch let nsError as NSError where nsError.domain == FirestoreErrorDomain && nsError.code == FirestoreErrorCode.notFound.rawValue {
+        } catch let nsError as NSError where nsError.domain == FirestoreErrorDomain &&
+            (nsError.code == FirestoreErrorCode.notFound.rawValue || nsError.code == FirestoreErrorCode.permissionDenied.rawValue) {
             do {
-                try await docRef.setData(current.firestoreCreateFields(for: user))
-                lastSyncedSnapshot = current
-                syncState = .synced(.now)
+                let existing = try await docRef.getDocument()
+                if !existing.exists {
+                    try await docRef.setData(current.firestoreCreateFields(for: user))
+                    lastSyncedSnapshot = current
+                    syncedGeneration = max(syncedGeneration, pushGeneration)
+                    syncState = .synced(.now)
+                } else {
+                    syncState = .error("Cloud sync failed: \(nsError.localizedDescription)")
+                }
             } catch {
                 syncState = .error("Cloud sync failed: \(error.localizedDescription)")
             }
@@ -274,10 +593,165 @@ final class UserProfileSyncService {
         }
     }
 
+    // MARK: - Dedicated Profile Avatar Persistence (Local Disk + users/{uid}/media/avatar)
+
+    /// Saves the compressed Base64 avatar immediately to the signed-in user's local disk cache and memory,
+    /// marks it pending cloud upload so no listener snapshot can erase it, then syncs to `users/{uid}/media/avatar`.
+    @discardableResult
+    func updateAvatar(
+        base64: String,
+        for user: AuthUser,
+        in defaults: UserDefaults = SharedStore.defaults,
+        avatarBaseDirectory: URL? = nil
+    ) async -> Bool {
+        guard !base64.isEmpty, base64.count <= AvatarImageHelper.maxRemoteBase64Length else {
+            return false
+        }
+
+        Self.setPendingAvatarDelete(false, forUID: user.uid, in: defaults)
+        Self.setPendingAvatarUpload(true, forUID: user.uid, in: defaults)
+        AvatarImageHelper.saveLocalAvatarBase64(
+            base64,
+            forUID: user.uid,
+            baseDirectory: avatarBaseDirectory
+        )
+        if activeUID == nil || activeUID == user.uid {
+            currentAvatarBase64 = base64
+        }
+
+        guard FirebaseApp.app() != nil else { return true }
+        return await pushAvatarToCloud(base64: base64, for: user, in: defaults)
+    }
+
+    /// Removes the user's custom profile picture from local disk cache, memory, and `users/{uid}/media/avatar`.
+    @discardableResult
+    func removeAvatar(
+        for user: AuthUser,
+        in defaults: UserDefaults = SharedStore.defaults,
+        avatarBaseDirectory: URL? = nil
+    ) async -> Bool {
+        Self.setPendingAvatarUpload(false, forUID: user.uid, in: defaults)
+        Self.setPendingAvatarDelete(true, forUID: user.uid, in: defaults)
+        AvatarImageHelper.deleteLocalAvatar(
+            forUID: user.uid,
+            baseDirectory: avatarBaseDirectory
+        )
+        if activeUID == nil || activeUID == user.uid {
+            currentAvatarBase64 = ""
+        }
+
+        guard FirebaseApp.app() != nil else { return true }
+
+        isPushingAvatar = true
+        syncState = .syncing
+        defer { isPushingAvatar = false }
+
+        let userDocRef = Firestore.firestore().collection("users").document(user.uid)
+        let avatarRef = userDocRef.collection("media").document("avatar")
+
+        do {
+            let shouldDeleteRemote: Bool
+            if let knownExists = remoteAvatarDocumentExists {
+                shouldDeleteRemote = knownExists
+            } else {
+                let probe = try await avatarRef.getDocument()
+                shouldDeleteRemote = probe.exists
+            }
+            if shouldDeleteRemote {
+                try await avatarRef.delete()
+            }
+            remoteAvatarDocumentExists = false
+            Self.setPendingAvatarDelete(false, forUID: user.uid, in: defaults)
+            try? await userDocRef.updateData([
+                "avatarBase64": FieldValue.delete(),
+                "updatedAt": FieldValue.serverTimestamp(),
+            ])
+            syncState = .synced(.now)
+            return true
+        } catch {
+            syncState = .error("Cloud avatar removal failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    private func pushAvatarToCloud(
+        base64: String,
+        for user: AuthUser,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) async -> Bool {
+        isPushingAvatar = true
+        syncState = .syncing
+        defer { isPushingAvatar = false }
+
+        let avatarRef = Firestore.firestore()
+            .collection("users")
+            .document(user.uid)
+            .collection("media")
+            .document("avatar")
+
+        do {
+            let shouldUpdateExisting: Bool
+            if let knownExists = remoteAvatarDocumentExists {
+                shouldUpdateExisting = knownExists
+            } else {
+                let probe = try await avatarRef.getDocument()
+                remoteAvatarDocumentExists = probe.exists
+                shouldUpdateExisting = probe.exists
+            }
+
+            if shouldUpdateExisting {
+                do {
+                    try await avatarRef.updateData([
+                        "avatarBase64": base64,
+                        "updatedAt": FieldValue.serverTimestamp(),
+                    ])
+                } catch let nsError as NSError where nsError.domain == FirestoreErrorDomain &&
+                    (nsError.code == FirestoreErrorCode.notFound.rawValue || nsError.code == FirestoreErrorCode.permissionDenied.rawValue) {
+                    let probe = try await avatarRef.getDocument()
+                    if !probe.exists {
+                        try await avatarRef.setData([
+                            "uid": user.uid,
+                            "avatarBase64": base64,
+                            "createdAt": FieldValue.serverTimestamp(),
+                            "updatedAt": FieldValue.serverTimestamp(),
+                        ])
+                    } else {
+                        throw nsError
+                    }
+                }
+            } else {
+                try await avatarRef.setData([
+                    "uid": user.uid,
+                    "avatarBase64": base64,
+                    "createdAt": FieldValue.serverTimestamp(),
+                    "updatedAt": FieldValue.serverTimestamp(),
+                ])
+            }
+
+            remoteAvatarDocumentExists = true
+            Self.setPendingAvatarUpload(false, forUID: user.uid, in: defaults)
+            Self.setPendingAvatarDelete(false, forUID: user.uid, in: defaults)
+            syncState = .synced(.now)
+            return true
+        } catch {
+            syncState = .error("Photo saved on device; cloud sync failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
     func deleteUserDocument(uid: String) async throws {
-        guard FirebaseApp.app() != nil else { return }
         stopSync()
-        try await Firestore.firestore().collection("users").document(uid).delete()
+        Self.setPendingAvatarUpload(false, forUID: uid)
+        Self.setPendingAvatarDelete(false, forUID: uid)
+        AvatarImageHelper.deleteLocalAvatar(forUID: uid)
+
+        guard FirebaseApp.app() != nil else { return }
+        let userDocRef = Firestore.firestore().collection("users").document(uid)
+        if let avatarSnap = try? await userDocRef.collection("media").document("avatar").getDocument(),
+           avatarSnap.exists {
+            try? await userDocRef.collection("media").document("avatar").delete()
+        }
+        try await userDocRef.delete()
     }
 
     private func applyRemotePreferences(_ remote: UserPreferencesSnapshot) {
@@ -286,8 +760,17 @@ final class UserProfileSyncService {
 
         remote.apply(to: SharedStore.defaults)
         lastSyncedSnapshot = remote
+        lastPushedSnapshot = remote
+        syncedGeneration = localMutationGeneration
         #if canImport(WidgetKit)
         WidgetCenter.shared.reloadTimelines(ofKind: "TransitWidget")
         #endif
+    }
+
+    private func applyRemoteAvatar(_ remoteBase64: String, forUID uid: String) {
+        AvatarImageHelper.saveLocalAvatarBase64(remoteBase64, forUID: uid)
+        if currentAvatarBase64 != remoteBase64 {
+            currentAvatarBase64 = remoteBase64
+        }
     }
 }

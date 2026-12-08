@@ -1,12 +1,27 @@
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
+
+/// Imports any `PhotosPicker` asset (HEIC, HDR, PNG, JPEG, or Live Photo still frame) as image data
+/// so iOS Simulator and physical iPhone photo libraries load reliably on PhotosUI's background queue.
+private nonisolated struct PickedAvatarImage: Transferable, Sendable {
+    let data: Data
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(importedContentType: .image) { data in
+            PickedAvatarImage(data: data)
+        }
+    }
+}
 
 struct AccountView: View {
     @Environment(AuthManager.self) private var authManager
     @Environment(UserProfileSyncService.self) private var profileSync
     @Environment(SubscriptionManager.self) private var subscriptionManager
-    @AppStorage(SharedStore.profileAvatarBase64Key, store: SharedStore.defaults) private var avatarBase64 = ""
+    @AppStorage(SharedStore.distanceUnitKey, store: SharedStore.defaults) private var distanceUnitRaw = "miles"
+
+    private var statsStore = RideStatsStore.shared
 
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var isProcessingPhoto = false
@@ -24,7 +39,30 @@ struct AccountView: View {
                         feedbackBanner(message: statusMessage, systemImage: "checkmark.circle.fill", tint: .green)
                     } else if let errorMessage = authManager.errorMessage {
                         feedbackBanner(message: errorMessage, systemImage: "exclamationmark.triangle.fill", tint: .red)
+                    } else if case .error(let syncErrorMessage) = profileSync.syncState {
+                        HStack(spacing: 10) {
+                            Image(systemName: "exclamationmark.icloud.fill")
+                                .foregroundStyle(.orange)
+                            Text(syncErrorMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 4)
+                            Button("Retry") {
+                                Task {
+                                    await profileSync.pushCurrentPreferences(for: user, force: true)
+                                    if !profileSync.currentAvatarBase64.isEmpty {
+                                        _ = await profileSync.updateAvatar(base64: profileSync.currentAvatarBase64, for: user)
+                                    }
+                                }
+                            }
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.orange)
+                        }
+                        .padding(14)
+                        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
+
+                    rideStatsSection
 
                     VStack(alignment: .leading, spacing: 10) {
                         sectionHeader("Profile & Security")
@@ -154,12 +192,12 @@ struct AccountView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Change profile photo")
 
-                if !avatarBase64.isEmpty {
+                if !profileSync.currentAvatarBase64.isEmpty {
                     Button {
                         HapticFeedback.playImpact(style: .light)
-                        avatarBase64 = ""
+                        authManager.clearMessages()
                         Task {
-                            await profileSync.pushCurrentPreferences(for: user, force: true)
+                            _ = await profileSync.removeAvatar(for: user)
                         }
                     } label: {
                         Text("Remove Photo")
@@ -187,10 +225,10 @@ struct AccountView: View {
                     subscriptionManager.presentPaywall(trigger: .accountBadge)
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: subscriptionManager.isPro ? "checkmark.seal.fill" : "sparkles")
+                        Image(systemName: subscriptionManager.isPro ? "checkmark.seal.fill" : "umbrella.fill")
                             .font(.caption.weight(.bold))
                             .foregroundStyle(.tint)
-                        Text(subscriptionManager.isPro ? subscriptionManager.activePlan.displayName : "Free Plan · Upgrade to Pro")
+                        Text(subscriptionManager.isPro ? subscriptionManager.activePlan.displayName : "Umbrella (Free) · Upgrade to Pro")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.primary)
                         Image(systemName: "chevron.right")
@@ -202,52 +240,7 @@ struct AccountView: View {
                     .liquidGlassCapsule(tint: subscriptionManager.isPro ? .accentColor.opacity(0.20) : nil, interactive: true)
                 }
                 .buttonStyle(.plain)
-
-                LiquidGlassGroup(spacing: 8) {
-                    HStack(spacing: 6) {
-                        ForEach(user.connectedProviders) { provider in
-                            Label(provider.displayName, systemImage: provider.systemImage)
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .liquidGlassCapsule(interactive: false)
-                        }
-                    }
-                }
             }
-
-            HStack(spacing: 10) {
-                if profileSync.syncState == .syncing {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Image(systemName: syncIconName)
-                        .foregroundStyle(syncIconColor)
-                }
-
-                Text(profileSync.syncState.summaryText)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-
-                Spacer()
-
-                Button {
-                    Task {
-                        await profileSync.pushCurrentPreferences(for: user, force: true)
-                    }
-                } label: {
-                    Text("Sync Now")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .liquidGlassCapsule(interactive: true)
-                }
-                .buttonStyle(.plain)
-                .disabled(profileSync.syncState == .syncing)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .liquidGlassCapsule(interactive: false)
         }
         .padding(22)
         .frame(maxWidth: .infinity)
@@ -262,6 +255,73 @@ struct AccountView: View {
             ),
             in: RoundedRectangle(cornerRadius: 28, style: .continuous)
         )
+    }
+
+    private var rideStatsSubtitle: String {
+        if statsStore.totalTrips > 0 {
+            let unit = RideDistanceUnit.from(rawValue: distanceUnitRaw)
+            let formattedDistance = RideDistanceFormatter.formattedWithUnit(
+                meters: statsStore.totalDistanceMeters,
+                unit: unit
+            )
+            let tripsWord = statsStore.totalTrips == 1 ? "trip" : "trips"
+            let stationsWord = statsStore.uniqueVisitedStationsCount == 1 ? "station" : "stations"
+            return "\(statsStore.totalTrips) \(tripsWord) · \(formattedDistance) · \(statsStore.uniqueVisitedStationsCount) \(stationsWord)"
+        }
+        return RideLocationTracker.shared.trackingModeSummaryText
+    }
+
+    private var rideStatsSection: some View {
+        let isEnabled = statsStore.isTrackingEnabled
+        let badgeLabel = isEnabled ? "Tracking On" : "Off"
+        let badgeTint: Color = isEnabled ? .green : .secondary
+
+        return VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("Ridership")
+
+            NavigationLink {
+                RideStatsView()
+            } label: {
+                HStack(spacing: 14) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.purple.opacity(0.14))
+                            .frame(width: 32, height: 32)
+                        Image(systemName: "chart.bar.xaxis")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.purple)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Stats")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Text(rideStatsSubtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    Text(badgeLabel)
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(badgeTint)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(badgeTint.opacity(0.14), in: Capsule())
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 13)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     private func sectionHeader(_ title: String) -> some View {
@@ -330,6 +390,7 @@ struct AccountView: View {
     }
 
     private func loadAndSaveAvatar(from item: PhotosPickerItem, user: AuthUser) async {
+        authManager.clearMessages()
         isProcessingPhoto = true
         defer {
             isProcessingPhoto = false
@@ -337,38 +398,26 @@ struct AccountView: View {
         }
 
         do {
-            guard let rawData = try await item.loadTransferable(type: Data.self),
+            let rawData: Data?
+            if let picked = try? await item.loadTransferable(type: PickedAvatarImage.self) {
+                rawData = picked.data
+            } else {
+                rawData = try await item.loadTransferable(type: Data.self)
+            }
+
+            guard let rawData,
                   let compressed = AvatarImageHelper.makeCompressedBase64(from: rawData) else {
-                authManager.errorMessage = "Couldn't process the selected image."
+                authManager.errorMessage = "Couldn't process the selected image. Try choosing a standard photo."
                 return
             }
-            avatarBase64 = compressed
+
+            let syncedRemotely = await profileSync.updateAvatar(base64: compressed, for: user)
             HapticFeedback.playNotification(type: .success)
-            await profileSync.pushCurrentPreferences(for: user, force: true)
+            if syncedRemotely {
+                authManager.statusMessage = "Profile photo updated."
+            }
         } catch {
             authManager.errorMessage = "Couldn't load photo: \(error.localizedDescription)"
-        }
-    }
-
-    private var syncIconName: String {
-        switch profileSync.syncState {
-        case .idle, .syncing:
-            return "icloud"
-        case .synced:
-            return "checkmark.icloud.fill"
-        case .error:
-            return "exclamationmark.icloud.fill"
-        }
-    }
-
-    private var syncIconColor: Color {
-        switch profileSync.syncState {
-        case .idle, .syncing:
-            return .secondary
-        case .synced:
-            return .green
-        case .error:
-            return .orange
         }
     }
 }
@@ -517,7 +566,7 @@ private struct DeleteAccountSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("Deleting your account permanently removes your Soundly login and deletes your synced station, routes, and preferences from Google Cloud.")
+                    Text("Deleting your account permanently removes your Soundly login, deletes your synced station, routes, and profile photo from Google Cloud, and clears this account's on-device Ride Stats.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -545,10 +594,13 @@ private struct DeleteAccountSheet: View {
                 Section {
                     Button(role: .destructive) {
                         Task {
+                            let deletedUID = user.uid
                             let deleted = await authManager.deleteAccount(currentPassword: currentPassword) {
-                                try await profileSync.deleteUserDocument(uid: user.uid)
+                                try await profileSync.deleteUserDocument(uid: deletedUID)
                             }
                             if deleted {
+                                RideLocationTracker.shared.stopMonitoringAndDeactivate()
+                                RideStatsStore.shared.purgeStats(forUID: deletedUID)
                                 dismiss()
                             }
                         }

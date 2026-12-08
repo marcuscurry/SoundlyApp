@@ -4,10 +4,13 @@ struct RootAuthGateView: View {
     @Environment(AuthManager.self) private var authManager
     @Environment(UserProfileSyncService.self) private var profileSync
     @Environment(SubscriptionManager.self) private var subscriptionManager
+    private var tipStore = OnboardingTipStore.shared
     @AppStorage(SharedStore.appThemeKey, store: SharedStore.defaults) private var appThemeRawValue = AppTheme.system.rawValue
+    @State private var deferredProWelcomeAfterPaywall = false
 
     var body: some View {
         @Bindable var bindableSub = subscriptionManager
+        @Bindable var bindableTips = tipStore
 
         Group {
             switch authManager.sessionState {
@@ -16,11 +19,25 @@ struct RootAuthGateView: View {
             case .signedOut:
                 AuthGateView()
                     .transition(.opacity)
-            case .signedIn:
+            case .signedIn(let user):
                 ContentView()
+                    .id(user.uid)
                     .transition(.opacity)
                     .sheet(item: $bindableSub.presentedPaywallTrigger) { trigger in
                         SoundlyProPaywallView(trigger: trigger)
+                    }
+                    .sheet(isPresented: $bindableTips.isPresentingProWelcomeSheet) {
+                        SoundlyProWelcomePassSheet(
+                            activePlan: subscriptionManager.activePlan,
+                            onSelectAction: { quickAction in
+                                tipStore.triggerProQuickAction(quickAction)
+                            },
+                            onDismiss: {
+                                tipStore.dismissProWelcomeSheet()
+                            }
+                        )
+                        .presentationDetents([.height(475), .large])
+                        .presentationDragIndicator(.visible)
                     }
             }
         }
@@ -28,10 +45,54 @@ struct RootAuthGateView: View {
         .preferredColorScheme(
             ProAccessRules.effectiveAppTheme(appThemeRawValue, isPro: subscriptionManager.isPro).colorScheme
         )
+        .onChange(of: subscriptionManager.isPro) { wasPro, isNowPro in
+            guard authManager.isAuthenticated else { return }
+            if isNowPro && !tipStore.hasSeenProWelcomeSheet {
+                if subscriptionManager.presentedPaywallTrigger != nil {
+                    deferredProWelcomeAfterPaywall = true
+                    tipStore.handleProStatusEvaluation(
+                        wasPro: wasPro,
+                        isNowPro: isNowPro,
+                        isPaywallCurrentlyPresented: true
+                    )
+                } else {
+                    tipStore.handleProStatusEvaluation(
+                        wasPro: wasPro,
+                        isNowPro: isNowPro,
+                        isPaywallCurrentlyPresented: false
+                    )
+                }
+            }
+        }
+        .onChange(of: subscriptionManager.presentedPaywallTrigger) { _, newTrigger in
+            if newTrigger == nil && deferredProWelcomeAfterPaywall && subscriptionManager.isPro {
+                deferredProWelcomeAfterPaywall = false
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 280_000_000)
+                    guard subscriptionManager.isPro, subscriptionManager.presentedPaywallTrigger == nil else { return }
+                    tipStore.presentProWelcomeSheet(markSeen: true)
+                }
+            }
+        }
+        .onChange(of: authManager.currentUser?.uid) { oldUID, newUID in
+            if oldUID != nil && oldUID != newUID {
+                TripWatchStore.shared.cancelActiveWatch()
+            }
+            deferredProWelcomeAfterPaywall = false
+            tipStore.syncActiveUser(uid: newUID)
+            RideLocationTracker.shared.handleActiveUserChange(uid: newUID)
+            subscriptionManager.setActiveUser(uid: newUID)
+        }
         .task(id: authManager.currentUser?.uid) {
+            let uid = authManager.currentUser?.uid
+            tipStore.syncActiveUser(uid: uid)
+            RideLocationTracker.shared.handleActiveUserChange(uid: uid)
+            subscriptionManager.setActiveUser(uid: uid)
+
             if let user = authManager.currentUser {
                 await profileSync.bootstrapAndListen(for: user)
             } else {
+                TripWatchStore.shared.cancelActiveWatch()
                 profileSync.stopSync()
             }
         }

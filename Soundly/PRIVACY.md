@@ -7,12 +7,13 @@ Soundly is a Seattle-area Link light rail transit app backed by Google Cloud / F
 ## Account & Synced Data
 
 - Soundly supports Sign in with Apple, Google Sign-In, and Email/Password authentication powered by Firebase Authentication.
-- Your selected station, saved routes, display name, and app preferences are stored in Google Cloud Firestore under your authenticated user ID so they stay in sync across devices, and cached locally in the app group shared with the Soundly widget.
-- You can permanently delete your account and all synced Cloud Firestore profile data at any time from **Settings → Account & Cloud Sync → Delete Account**.
+- Your selected station, saved routes, display name, app preferences, and optional profile photo (`users/{uid}/media/avatar`) are stored in Google Cloud Firestore under your authenticated user ID so they stay in sync across devices, and cached locally under your user ID on device.
+- You can permanently delete your account, synced Cloud Firestore data, and that account's local Ride Stats at any time from **Settings → Account & Cloud Sync → Delete Account**.
 
 ## Location & Live Arrivals
 
-- Location permission is optional and is used on device to find the closest Link station.
+- Location permission is optional and is used strictly on device to find the closest Link station and, if you explicitly enable **Ride Stats**, to count Link trips, rail distance covered, and station visits/boards/deboards.
+- Recorded Ride Stats and trip logs are stored exclusively on your device and are never uploaded to Soundly servers or Cloud Firestore. You can pause tracking or reset all Ride Stats at any time from **Account → Stats**.
 - Live arrival requests send selected OneBusAway stop IDs to the Soundly transit proxy.
 - Soundly does not send precise device coordinates to the transit proxy.
 - Soundly does not use third-party advertising or cross-app tracking.

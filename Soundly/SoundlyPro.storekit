@@ -20,13 +20,13 @@
       "internalID" : "6F9A2103",
       "localizations" : [
         {
-          "description" : "One-time permanent unlock for all Soundly Pro commuter features.",
-          "displayName" : "Soundly Pro Commuter Unlock",
+          "description" : "Permanent one-time unlock for Soundly Pro features.",
+          "displayName" : "Soundly Pro: Emerald",
           "locale" : "en_US"
         }
       ],
-      "productID" : "net.rozar.soundly.pro.lifetime",
-      "referenceName" : "Soundly Pro Lifetime",
+      "productID" : "net.rozar.soundly.pro.emerald",
+      "referenceName" : "Soundly Pro: Emerald",
       "type" : "NonConsumable"
     }
   ],
@@ -102,6 +102,34 @@
           ],
           "codeOffers" : [
             {
+              "displayPrice" : "0.00",
+              "eligibility" : [
+                "new",
+                "existing",
+                "expired"
+              ],
+              "internalID" : "C0DE5003",
+              "isStackable" : false,
+              "numberOfPeriods" : 1,
+              "paymentMode" : "free",
+              "referenceName" : "SEATTLE",
+              "subscriptionPeriod" : "P3M"
+            },
+            {
+              "displayPrice" : "0.00",
+              "eligibility" : [
+                "new",
+                "existing",
+                "expired"
+              ],
+              "internalID" : "C0DE5004",
+              "isStackable" : false,
+              "numberOfPeriods" : 1,
+              "paymentMode" : "free",
+              "referenceName" : "SEATTLE6",
+              "subscriptionPeriod" : "P6M"
+            },
+            {
               "displayPrice" : "4.99",
               "eligibility" : [
                 "new",
@@ -109,7 +137,7 @@
                 "expired"
               ],
               "internalID" : "C0DE5001",
-              "isStackable" : true,
+              "isStackable" : false,
               "numberOfPeriods" : 1,
               "paymentMode" : "payUpFront",
               "referenceName" : "SEATTLEVIP",
@@ -123,28 +151,34 @@
                 "expired"
               ],
               "internalID" : "C0DE5002",
-              "isStackable" : true,
+              "isStackable" : false,
               "numberOfPeriods" : 1,
               "paymentMode" : "free",
               "referenceName" : "SOUNDLYVIPFREE",
               "subscriptionPeriod" : "P1Y"
             }
           ],
-          "displayPrice" : "14.99",
+          "displayPrice" : "9.99",
           "familyShareable" : false,
           "groupNumber" : 1,
           "internalID" : "6F9A2101",
-          "introductoryOffer" : null,
+          "introductoryOffer" : {
+            "displayPrice" : "0.00",
+            "internalID" : "1NTR0001",
+            "numberOfPeriods" : 1,
+            "paymentMode" : "free",
+            "subscriptionPeriod" : "P1M"
+          },
           "localizations" : [
             {
-              "description" : "Full access to Soundly Pro billed annually.",
-              "displayName" : "Soundly Pro Annual",
+              "description" : "Widgets, Live Activities, 10 routes & Turbo Refresh.",
+              "displayName" : "Soundly Pro: Commuter",
               "locale" : "en_US"
             }
           ],
           "productID" : "net.rozar.soundly.pro.annual",
           "recurringSubscriptionPeriod" : "P1Y",
-          "referenceName" : "Soundly Pro Annual",
+          "referenceName" : "Soundly Pro: Commuter",
           "subscriptionGroupID" : "2149A8E1",
           "type" : "AutoRenewable"
         },
@@ -155,21 +189,21 @@
           "codeOffers" : [
 
           ],
-          "displayPrice" : "2.99",
+          "displayPrice" : "0.99",
           "familyShareable" : false,
           "groupNumber" : 2,
           "internalID" : "6F9A2102",
           "introductoryOffer" : null,
           "localizations" : [
             {
-              "description" : "Full access to Soundly Pro billed monthly.",
-              "displayName" : "Soundly Pro Monthly",
+              "description" : "Widgets, Live Activities, 10 routes & Turbo Refresh.",
+              "displayName" : "Soundly Pro: Explorer",
               "locale" : "en_US"
             }
           ],
           "productID" : "net.rozar.soundly.pro.monthly",
           "recurringSubscriptionPeriod" : "P1M",
-          "referenceName" : "Soundly Pro Monthly",
+          "referenceName" : "Soundly Pro: Explorer",
           "subscriptionGroupID" : "2149A8E1",
           "type" : "AutoRenewable"
         }

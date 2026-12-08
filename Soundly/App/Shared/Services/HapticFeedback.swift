@@ -1,18 +1,20 @@
 import UIKit
 
 enum HapticFeedback {
+    static func isEnabled(in defaults: UserDefaults = SharedStore.defaults) -> Bool {
+        defaults.object(forKey: SharedStore.hapticsEnabledKey) == nil
+            || defaults.bool(forKey: SharedStore.hapticsEnabledKey)
+    }
+
     static func playImpact(style: UIImpactFeedbackGenerator.FeedbackStyle = .medium) {
-        // Respect user preference for haptics. If the setting hasn't been stored yet, default to enabled.
-        let hapticsEnabled = SharedStore.defaults.object(forKey: SharedStore.hapticsEnabledKey) == nil || SharedStore.defaults.bool(forKey: SharedStore.hapticsEnabledKey)
-        guard hapticsEnabled else { return }
+        guard isEnabled() else { return }
         let generator = UIImpactFeedbackGenerator(style: style)
         generator.prepare()
         generator.impactOccurred()
     }
-        
 
-    
     static func playNotification(type: UINotificationFeedbackGenerator.FeedbackType) {
+        guard isEnabled() else { return }
         let generator = UINotificationFeedbackGenerator()
         generator.prepare()
         generator.notificationOccurred(type)

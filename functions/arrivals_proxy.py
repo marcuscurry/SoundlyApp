@@ -1,0 +1,398 @@
+"""AP Bounded-Staleness Live Arrivals Engine (`us-west1`).
+
+Guarantees Availability + Partition Tolerance (AP) and Concurrency safety:
+1. L1 Container RAM Cache (`FRESH_TTL_SECONDS = 6s` — preserves 5s/10s Soundly Pro Turbo Refresh).
+2. Per-Key Single-Flight Coalescing (`threading.Lock` per `(stopId, before, after)`):
+   If 40 commuters at Westlake hit an expired cache simultaneously, 1 thread calls OneBusAway
+   while 39 await the shared result in memory—zero upstream stampedes.
+3. L2 Shared Firestore Snapshot (`transit_cache/{doc_id}`):
+   - Monotonic write guard (`incoming.observed_at_ms >= existing.observed_at_ms`) prevents
+     countdowns from jumping backward across containers.
+   - Stale-While-Revalidate failover (`STALE_FALLBACK_MAX_SECONDS = 180s`): if OneBusAway
+     times out or returns 5xx/429, serves last-known-good L1/L2 payload instead of 502.
+4. L3 Pre-compiled Static GTFS Schedule Fallback (`schedule_fallback/{stopId}`):
+   - If OneBusAway has been dark > 180s, synthesizes a 100% schema-compatible
+     `OneBusAwayResponse` JSON envelope (`predictedArrivalTime: 0`, `status: "scheduled"`)
+     so `TransitAPI.swift` and `TransitWidget` degrade gracefully to static schedules.
+"""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import os
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+
+FRESH_TTL_SECONDS = 6
+L2_FRESH_TTL_SECONDS = 8
+STALE_FALLBACK_MAX_SECONDS = 180
+
+FIRESTORE_TRANSIT_CACHE_COLLECTION = "transit_cache"
+FIRESTORE_FALLBACK_COLLECTION = "schedule_fallback"
+
+_FLIGHT_MAP_LOCK = threading.Lock()
+_KEY_LOCKS: dict[tuple[str, int, int], threading.Lock] = {}
+_FS_CLIENT = None
+_FS_CLIENT_LOCK = threading.Lock()
+
+
+def _get_key_lock(cache_key: tuple[str, int, int]) -> threading.Lock:
+    with _FLIGHT_MAP_LOCK:
+        lock = _KEY_LOCKS.get(cache_key)
+        if lock is None:
+            lock = threading.Lock()
+            # Prevent unbounded lock growth if arbitrary stopIds are queried.
+            if len(_KEY_LOCKS) > 2048:
+                _KEY_LOCKS.clear()
+            _KEY_LOCKS[cache_key] = lock
+        return lock
+
+
+def is_firestore_cache_enabled() -> bool:
+    return os.environ.get("FIRESTORE_CACHE_ENABLED", "").lower() == "true"
+
+
+def _get_firestore_client():
+    global _FS_CLIENT
+    if _FS_CLIENT is not None:
+        return _FS_CLIENT
+    with _FS_CLIENT_LOCK:
+        if _FS_CLIENT is None:
+            from google.cloud import firestore
+
+            _FS_CLIENT = firestore.Client()
+        return _FS_CLIENT
+
+
+def _cache_doc_id(cache_key: tuple[str, int, int]) -> str:
+    stop_id, minutes_before, minutes_after = cache_key
+    raw = f"{stop_id}:{minutes_before}:{minutes_after}"
+    # Firestore document IDs cannot contain '/'. Hash if unusual characters appear.
+    safe_stop = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in stop_id)
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:10]
+    return f"{safe_stop}_{minutes_before}_{minutes_after}_{digest}"
+
+
+def extract_observed_at_ms(body_text: str, fallback_ms: int) -> int:
+    """Extract upstream `currentTime` (epoch ms) from OneBusAway JSON without mutating body."""
+    try:
+        parsed = json.loads(body_text)
+        if isinstance(parsed, dict):
+            ct = parsed.get("currentTime")
+            if isinstance(ct, (int, float)) and ct > 0:
+                return int(ct)
+    except (ValueError, TypeError):
+        pass
+    return fallback_ms
+
+
+def _store_l1(
+    l1_cache: dict,
+    cache_key: tuple[str, int, int],
+    body: str,
+    created_at: float,
+    observed_at_ms: int,
+) -> dict:
+    existing = l1_cache.get(cache_key)
+    if existing and existing.get("observed_at_ms", 0) > observed_at_ms:
+        # Monotonic guard: never overwrite a newer snapshot with an older upstream response.
+        return existing
+
+    entry = {
+        "created_at": created_at,
+        "observed_at_ms": observed_at_ms,
+        "body": body,
+    }
+    l1_cache[cache_key] = entry
+    return entry
+
+
+def read_l2_cache(cache_key: tuple[str, int, int], fs_client=None) -> dict | None:
+    """Fail-open read from Firestore `transit_cache/{doc_id}`."""
+    if fs_client is None and not is_firestore_cache_enabled():
+        return None
+    try:
+        client = fs_client or _get_firestore_client()
+        snap = (
+            client.collection(FIRESTORE_TRANSIT_CACHE_COLLECTION)
+            .document(_cache_doc_id(cache_key))
+            .get()
+        )
+        if not snap.exists:
+            return None
+        data = snap.to_dict() or {}
+        payload_gz = data.get("payload_gzip")
+        if not payload_gz:
+            return None
+        body = gzip.decompress(payload_gz).decode("utf-8")
+        fetched_at_ms = int(data.get("fetched_at_ms") or 0)
+        observed_at_ms = int(data.get("observed_at_ms") or fetched_at_ms)
+        return {
+            "created_at": fetched_at_ms / 1000.0,
+            "observed_at_ms": observed_at_ms,
+            "body": body,
+        }
+    except Exception as exc:
+        print(f"get_arrivals l2_read_skip error={type(exc).__name__}", flush=True)
+        return None
+
+
+def write_l2_cache_monotonic(
+    cache_key: tuple[str, int, int],
+    body: str,
+    fetched_at: float,
+    observed_at_ms: int,
+    fs_client=None,
+) -> None:
+    """Fail-open monotonic write to Firestore `transit_cache/{doc_id}`."""
+    if fs_client is None and not is_firestore_cache_enabled():
+        return
+    try:
+        client = fs_client or _get_firestore_client()
+        doc_ref = client.collection(FIRESTORE_TRANSIT_CACHE_COLLECTION).document(
+            _cache_doc_id(cache_key)
+        )
+        existing_snap = doc_ref.get()
+        if existing_snap.exists:
+            existing_obs = int((existing_snap.to_dict() or {}).get("observed_at_ms") or 0)
+            if existing_obs > observed_at_ms:
+                return
+
+        compressed = gzip.compress(body.encode("utf-8"), compresslevel=6)
+        ttl_expires_at = datetime.fromtimestamp(fetched_at, tz=timezone.utc) + timedelta(hours=24)
+        doc_ref.set(
+            {
+                "stop_id": cache_key[0],
+                "minutes_before": cache_key[1],
+                "minutes_after": cache_key[2],
+                "fetched_at_ms": int(fetched_at * 1000),
+                "observed_at_ms": observed_at_ms,
+                "ttl_expires_at": ttl_expires_at,
+                "payload_gzip": compressed,
+            }
+        )
+    except Exception as exc:
+        print(f"get_arrivals l2_write_skip error={type(exc).__name__}", flush=True)
+
+
+def synthesize_l3_static_fallback(
+    stop_id: str,
+    minutes_before: int,
+    minutes_after: int,
+    now_epoch: float,
+    fs_client=None,
+) -> str | None:
+    """Build an OBA-compatible JSON response from pre-compiled static GTFS stop-times."""
+    if fs_client is None and not is_firestore_cache_enabled():
+        return None
+    try:
+        client = fs_client or _get_firestore_client()
+        snap = client.collection(FIRESTORE_FALLBACK_COLLECTION).document(stop_id).get()
+        if not snap.exists:
+            return None
+        doc = snap.to_dict() or {}
+        departures = doc.get("departures") or []
+        now_ms = int(now_epoch * 1000)
+        window_start_ms = now_ms - (minutes_before * 60 * 1000)
+        window_end_ms = now_ms + (minutes_after * 60 * 1000)
+
+        arrivals_and_departures = []
+        for dep in departures:
+            sched_ms = int(dep.get("scheduledArrivalTime") or 0)
+            if window_start_ms <= sched_ms <= window_end_ms:
+                arrivals_and_departures.append(
+                    {
+                        "tripId": dep.get("tripId"),
+                        "routeShortName": dep.get("routeShortName") or "Link",
+                        "tripHeadsign": dep.get("tripHeadsign") or "",
+                        "stopId": stop_id,
+                        "vehicleId": None,
+                        "numberOfStopsAway": None,
+                        "scheduledArrivalTime": sched_ms,
+                        "predictedArrivalTime": 0,
+                        "status": "scheduled",
+                        "tripStatus": None,
+                    }
+                )
+
+        envelope = {
+            "code": 200,
+            "currentTime": now_ms,
+            "text": "OK (Static GTFS Fallback)",
+            "version": 2,
+            "data": {
+                "entry": {
+                    "stopId": stop_id,
+                    "arrivalsAndDepartures": arrivals_and_departures,
+                },
+                "references": {
+                    "situations": [],
+                },
+            },
+        }
+        return json.dumps(envelope, separators=(",", ":"))
+    except Exception as exc:
+        print(f"get_arrivals l3_fallback_skip stop_id={stop_id} error={type(exc).__name__}", flush=True)
+        return None
+
+
+def resolve_arrivals(
+    *,
+    stop_id: str,
+    minutes_before: int,
+    minutes_after: int,
+    min_observed_at_ms: int,
+    api_key: str,
+    l1_cache: dict,
+    requests_module,
+    request_timeout_sec: int = 8,
+    fs_client=None,
+    now_fn=time.time,
+) -> tuple[str, int, dict[str, str]]:
+    """Execute the AP multi-tier resolution ladder and return `(body, status_code, extra_headers)`."""
+    cache_key = (stop_id, minutes_before, minutes_after)
+    now = now_fn()
+
+    def _meets_monotonic(entry: dict | None) -> bool:
+        if not entry:
+            return False
+        if min_observed_at_ms > 0 and entry.get("observed_at_ms", 0) < min_observed_at_ms:
+            return False
+        return True
+
+    def _headers(source: str, observed_ms: int, created_at: float) -> dict[str, str]:
+        staleness = max(0, int(now - created_at))
+        return {
+            "X-Soundly-Source": source,
+            "X-Soundly-Observed-At": str(observed_ms),
+            "X-Soundly-Staleness-Sec": str(staleness),
+        }
+
+    # Fast path 1: Lock-free L1 container RAM hit.
+    cached_l1 = l1_cache.get(cache_key)
+    if (
+        cached_l1
+        and (now - cached_l1["created_at"] < FRESH_TTL_SECONDS)
+        and _meets_monotonic(cached_l1)
+    ):
+        print(f"get_arrivals l1_cache_hit stop_id={stop_id}", flush=True)
+        return (
+            cached_l1["body"],
+            200,
+            _headers("L1_FRESH", cached_l1.get("observed_at_ms", int(now * 1000)), cached_l1["created_at"]),
+        )
+
+    # Single-Flight Coalescing Lock per `(stop_id, minutes_before, minutes_after)`.
+    key_lock = _get_key_lock(cache_key)
+    with key_lock:
+        now = now_fn()
+        # Re-check L1 in case an earlier flight populated it while we waited on `key_lock`.
+        cached_l1 = l1_cache.get(cache_key)
+        if (
+            cached_l1
+            and (now - cached_l1["created_at"] < FRESH_TTL_SECONDS)
+            and _meets_monotonic(cached_l1)
+        ):
+            print(f"get_arrivals single_flight_coalesced stop_id={stop_id}", flush=True)
+            return (
+                cached_l1["body"],
+                200,
+                _headers("L1_FRESH", cached_l1.get("observed_at_ms", int(now * 1000)), cached_l1["created_at"]),
+            )
+
+        # Tier 2: Check shared Firestore L2 cache across Cloud Run instances.
+        cached_l2 = read_l2_cache(cache_key, fs_client=fs_client)
+        if cached_l2:
+            cached_l1 = _store_l1(
+                l1_cache,
+                cache_key,
+                cached_l2["body"],
+                cached_l2["created_at"],
+                cached_l2["observed_at_ms"],
+            )
+            if (now - cached_l2["created_at"] < L2_FRESH_TTL_SECONDS) and _meets_monotonic(cached_l2):
+                print(f"get_arrivals l2_cache_hit stop_id={stop_id}", flush=True)
+                return (
+                    cached_l2["body"],
+                    200,
+                    _headers("L2_FRESH", cached_l2["observed_at_ms"], cached_l2["created_at"]),
+                )
+
+        # Tier 3a: Fetch live from OneBusAway.
+        url = (
+            f"https://api.pugetsound.onebusaway.org/api/where/"
+            f"arrivals-and-departures-for-stop/{stop_id}.json"
+        )
+        try:
+            started_at = now_fn()
+            resp = requests_module.get(
+                url,
+                params={
+                    "key": api_key,
+                    "minutesBefore": minutes_before,
+                    "minutesAfter": minutes_after,
+                },
+                timeout=request_timeout_sec,
+            )
+            resp.raise_for_status()
+            fetched_at = now_fn()
+            elapsed_ms = int((fetched_at - started_at) * 1000)
+            observed_ms = extract_observed_at_ms(resp.text, int(fetched_at * 1000))
+            winner = _store_l1(l1_cache, cache_key, resp.text, fetched_at, observed_ms)
+            write_l2_cache_monotonic(
+                cache_key,
+                winner["body"],
+                winner["created_at"],
+                winner["observed_at_ms"],
+                fs_client=fs_client,
+            )
+            print(f"get_arrivals success stop_id={stop_id} elapsed_ms={elapsed_ms}", flush=True)
+            return (
+                winner["body"],
+                200,
+                _headers("UPSTREAM_LIVE", winner["observed_at_ms"], winner["created_at"]),
+            )
+        except requests_module.RequestException as exc:
+            print(
+                f"get_arrivals upstream_error stop_id={stop_id} error={type(exc).__name__}",
+                flush=True,
+            )
+
+        # Tier 3b (AP Partition Tolerance): Serve Stale-While-Revalidate L1/L2 up to 180s old!
+        best_stale = cached_l1 or cached_l2
+        if best_stale and (now - best_stale["created_at"] <= STALE_FALLBACK_MAX_SECONDS):
+            print(f"get_arrivals stale_fallback_hit stop_id={stop_id}", flush=True)
+            return (
+                best_stale["body"],
+                200,
+                _headers(
+                    "L2_STALE_FALLBACK",
+                    best_stale.get("observed_at_ms", int(best_stale["created_at"] * 1000)),
+                    best_stale["created_at"],
+                ),
+            )
+
+        # Tier 3c (Deep Outage AP Failover): Synthesize static GTFS scheduled arrivals!
+        static_body = synthesize_l3_static_fallback(
+            stop_id=stop_id,
+            minutes_before=minutes_before,
+            minutes_after=minutes_after,
+            now_epoch=now,
+            fs_client=fs_client,
+        )
+        if static_body is not None:
+            print(f"get_arrivals l3_static_gtfs_hit stop_id={stop_id}", flush=True)
+            return (
+                static_body,
+                200,
+                _headers("L3_STATIC_GTFS", int(now * 1000), now),
+            )
+
+        return (
+            '{"error": "Live arrivals are temporarily unavailable"}',
+            502,
+            {"X-Soundly-Source": "UPSTREAM_UNAVAILABLE"},
+        )

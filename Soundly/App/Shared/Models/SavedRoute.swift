@@ -79,6 +79,11 @@ struct SavedRoute: Identifiable, Codable, Hashable {
         SavedRoutePlan(route: self)
     }
 
+    /// Exact directional signature of this route. Any change to line, origin, or destination produces a new signature.
+    nonisolated var stateSignature: String {
+        "\(id)|\(transitMethod.rawValue)|\(originStationID)|\(destinationStationID)"
+    }
+
     /// Returns a copy of this route with origin and destination stations swapped.
     func reversedDirection() -> SavedRoute {
         SavedRoute(
@@ -152,12 +157,18 @@ struct SavedRouteSymbol: Identifiable, Codable, Hashable {
     // Human-readable label for accessibility and picker text.
     let label: String
 
+    nonisolated init(kind: Kind, value: String, label: String) {
+        self.kind = kind
+        self.value = value
+        self.label = label
+    }
+
     var id: String {
         // Identifiable needs a unique ID. Combining kind and value is enough for presets.
         "\(kind.rawValue)-\(value)"
     }
 
-    static let `default` = SavedRouteSymbol.systemImage("tram.fill", label: "Train")
+    nonisolated static let `default` = SavedRouteSymbol.systemImage("tram.fill", label: "Train")
 
     // Presets mix SF Symbols and emoji so users can choose either app-native or personal labels.
     static let presets: [SavedRouteSymbol] = [
@@ -175,13 +186,13 @@ struct SavedRouteSymbol: Identifiable, Codable, Hashable {
     ]
 
     /// Creates a preset backed by an SF Symbol name.
-    static func systemImage(_ value: String, label: String) -> SavedRouteSymbol {
+    nonisolated static func systemImage(_ value: String, label: String) -> SavedRouteSymbol {
         // Static helper functions make preset declarations short and readable.
         SavedRouteSymbol(kind: .systemImage, value: value, label: label)
     }
 
     /// Creates a preset backed by a single emoji glyph.
-    static func emoji(_ value: String, label: String = "Emoji") -> SavedRouteSymbol {
+    nonisolated static func emoji(_ value: String, label: String = "Emoji") -> SavedRouteSymbol {
         // Only keep the first character so row icons stay visually compact.
         SavedRouteSymbol(kind: .emoji, value: String(value.prefix(1)), label: label)
     }
@@ -249,12 +260,23 @@ struct SavedRoutePlan: Hashable {
             arrival: arrival,
             upcomingArrivals: upcomingArrivals.isEmpty ? [arrival] : upcomingArrivals,
             rideMinutes: rideMinutes,
-            generatedAt: .now
+            generatedAt: .now,
+            routeSignature: route.stateSignature
         )
     }
 
+    /// Cumulative travel time (minutes) from Lynnwood City Center along each supported line.
+    nonisolated static func cumulativeMinutes(for method: TransitMethod) -> [Int] {
+        switch method {
+        case .line1, .allRail:
+            return line1CumulativeMinutes
+        case .line2:
+            return line2CumulativeMinutes
+        }
+    }
+
     // Cumulative travel time (minutes) from Lynnwood City Center
-    private static let line1CumulativeMinutes: [Int] = [
+    nonisolated private static let line1CumulativeMinutes: [Int] = [
         0,   // Lynnwood City Center
         4,   // Mountlake Terrace
         7,   // Shoreline North/185th
@@ -283,7 +305,7 @@ struct SavedRoutePlan: Hashable {
         79   // Federal Way Downtown
     ]
 
-    private static let line2CumulativeMinutes: [Int] = [
+    nonisolated private static let line2CumulativeMinutes: [Int] = [
         0,   // Lynnwood City Center
         4,   // Mountlake Terrace
         7,   // Shoreline North/185th
@@ -342,16 +364,26 @@ struct SavedRouteEstimate: Hashable {
     // Timestamp for when this estimate object was created.
     let generatedAt: Date
 
+    // Exact route state signature (`id|method|origin|destination`) that produced this estimate.
+    let routeSignature: String
+
     nonisolated init(
         arrival: Arrival,
         upcomingArrivals: [Arrival] = [],
         rideMinutes: Int,
-        generatedAt: Date
+        generatedAt: Date,
+        routeSignature: String = ""
     ) {
         self.arrival = arrival
         self.upcomingArrivals = upcomingArrivals.isEmpty ? [arrival] : upcomingArrivals
         self.rideMinutes = rideMinutes
         self.generatedAt = generatedAt
+        self.routeSignature = routeSignature
+    }
+
+    /// Returns true only if this estimate belongs to the route's exact current line, origin, and destination.
+    nonisolated func matches(_ route: SavedRoute) -> Bool {
+        routeSignature.isEmpty || routeSignature == route.stateSignature
     }
 
     /// Minutes until the train reaches the route's origin station.

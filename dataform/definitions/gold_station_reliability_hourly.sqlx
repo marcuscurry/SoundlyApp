@@ -1,0 +1,40 @@
+config {
+  type: "table",
+  schema: "soundly_transit_usw1",
+  name: "gold_station_reliability_hourly",
+  bigquery: {
+    clusterBy: ["route_id", "stop_id", "hour_pt"]
+  },
+  assertions: {
+    nonNull: ["route_id", "stop_id", "day_of_week", "hour_pt"]
+  },
+  tags: ["nightly", "gold"]
+}
+
+SELECT
+  CURRENT_TIMESTAMP() AS computed_at,
+  route_id,
+  ANY_VALUE(route_name) AS route_name,
+  direction_id,
+  stop_id,
+  ANY_VALUE(stop_name) AS stop_name,
+  EXTRACT(DAYOFWEEK FROM DATETIME(COALESCE(predicted_arrival, observed_at), 'America/Los_Angeles')) AS day_of_week,
+  EXTRACT(HOUR FROM DATETIME(COALESCE(predicted_arrival, observed_at), 'America/Los_Angeles')) AS hour_pt,
+  COUNT(*) AS sample_arrivals_30d,
+  AVG(IF(ABS(schedule_deviation_seconds) <= 120, 1.0, 0.0)) AS on_time_rate_30d,
+  APPROX_QUANTILES(schedule_deviation_seconds, 100)[OFFSET(50)] AS p50_delay_seconds_30d,
+  APPROX_QUANTILES(schedule_deviation_seconds, 100)[OFFSET(90)] AS p90_delay_seconds_30d,
+  AVG(
+    IF(
+      actual_headway_seconds IS NOT NULL
+      AND scheduled_headway_seconds IS NOT NULL
+      AND scheduled_headway_seconds > 0
+      AND actual_headway_seconds < 0.5 * scheduled_headway_seconds,
+      1.0,
+      0.0
+    )
+  ) AS bunching_rate_30d
+FROM ${ref("silver_stop_arrivals")}
+WHERE service_date >= DATE_SUB(CURRENT_DATE('America/Los_Angeles'), INTERVAL 30 DAY)
+  AND schedule_deviation_seconds IS NOT NULL
+GROUP BY route_id, direction_id, stop_id, day_of_week, hour_pt

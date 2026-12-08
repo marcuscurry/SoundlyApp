@@ -1,0 +1,115 @@
+config {
+  type: "incremental",
+  schema: "soundly_transit_usw1",
+  name: "silver_trip_observations",
+  uniqueKey: ["service_date", "trip_id", "observed_at"],
+  bigquery: {
+    partitionBy: "service_date",
+    clusterBy: ["route_id", "stop_id", "trip_id"],
+    partitionExpirationDays: 90
+  },
+  assertions: {
+    nonNull: ["service_date", "observed_at", "route_id", "trip_id", "stop_id"],
+    uniqueKey: ["service_date", "trip_id", "observed_at"],
+    rowConditions: [
+      "ABS(COALESCE(schedule_deviation_seconds, 0)) < 14400"
+    ]
+  },
+  tags: ["hourly", "silver"]
+}
+
+pre_operations {
+  DECLARE min_service_date DATE DEFAULT (
+    ${when(incremental(),
+      `DATE_SUB(CURRENT_DATE('America/Los_Angeles'), INTERVAL 1 DAY)`,
+      `DATE_SUB(CURRENT_DATE('America/Los_Angeles'), INTERVAL 90 DAY)`)}
+  );
+}
+
+WITH unpacked AS (
+  SELECT
+    b.batch_id,
+    b.ingested_at,
+    b.oba_current_time AS observed_at,
+    b.queried_route_id,
+    JSON_VALUE(entry, '$.tripId') AS trip_id,
+    JSON_VALUE(entry, '$.status.activeTripId') AS active_trip_id,
+    SAFE_CAST(JSON_VALUE(entry, '$.status.predicted') AS BOOL) AS is_predicted,
+    JSON_VALUE(entry, '$.status.nextStop') AS stop_id,
+    COALESCE(
+      SAFE_CAST(JSON_VALUE(entry, '$.status.serviceDate') AS INT64),
+      SAFE_CAST(JSON_VALUE(entry, '$.serviceDate') AS INT64)
+    ) AS service_date_ms,
+    SAFE_CAST(JSON_VALUE(entry, '$.status.scheduleDeviation') AS INT64) AS schedule_deviation_seconds,
+    SAFE_CAST(JSON_VALUE(entry, '$.status.nextStopTimeOffset') AS INT64) AS next_stop_offset_seconds,
+    JSON_VALUE(entry, '$.status.phase') AS phase,
+    NULLIF(JSON_VALUE(entry, '$.status.vehicleId'), '') AS vehicle_id,
+    SAFE_CAST(JSON_VALUE(entry, '$.status.position.lat') AS FLOAT64) AS lat,
+    SAFE_CAST(JSON_VALUE(entry, '$.status.position.lon') AS FLOAT64) AS lon,
+    SAFE_CAST(JSON_VALUE(entry, '$.status.lastUpdateTime') AS INT64) AS last_update_ms,
+    (
+      SELECT SAFE_CAST(JSON_VALUE(st, '$.arrivalTime') AS INT64)
+      FROM UNNEST(JSON_QUERY_ARRAY(entry, '$.schedule.stopTimes')) AS st
+      WHERE JSON_VALUE(st, '$.stopId') = JSON_VALUE(entry, '$.status.nextStop')
+      LIMIT 1
+    ) AS stop_arrival_offset_sec,
+    (
+      SELECT AS STRUCT
+        JSON_VALUE(t, '$.routeId') AS route_id,
+        JSON_VALUE(t, '$.directionId') AS direction_id,
+        JSON_VALUE(t, '$.tripHeadsign') AS headsign
+      FROM UNNEST(JSON_QUERY_ARRAY(b.raw_payload, '$.data.references.trips')) AS t
+      WHERE JSON_VALUE(t, '$.id') = JSON_VALUE(entry, '$.tripId')
+      LIMIT 1
+    ) AS trip_ref,
+    (
+      SELECT JSON_VALUE(s, '$.name')
+      FROM UNNEST(JSON_QUERY_ARRAY(b.raw_payload, '$.data.references.stops')) AS s
+      WHERE JSON_VALUE(s, '$.id') = JSON_VALUE(entry, '$.status.nextStop')
+      LIMIT 1
+    ) AS stop_name,
+    b.raw_payload
+  FROM ${ref("bronze_oba_raw_batches")} AS b,
+  UNNEST(JSON_QUERY_ARRAY(b.raw_payload, '$.data.list')) AS entry
+  WHERE b.service_date_pt >= min_service_date
+)
+SELECT
+  DATE(TIMESTAMP_MILLIS(service_date_ms), 'America/Los_Angeles') AS service_date,
+  observed_at,
+  batch_id,
+  COALESCE(trip_ref.route_id, queried_route_id) AS route_id,
+  (
+    SELECT JSON_VALUE(r, '$.shortName')
+    FROM UNNEST(JSON_QUERY_ARRAY(raw_payload, '$.data.references.routes')) AS r
+    WHERE JSON_VALUE(r, '$.id') = COALESCE(trip_ref.route_id, queried_route_id)
+    LIMIT 1
+  ) AS route_name,
+  trip_id,
+  trip_ref.direction_id AS direction_id,
+  trip_ref.headsign AS headsign,
+  vehicle_id,
+  stop_id,
+  stop_name,
+  IF(stop_arrival_offset_sec IS NOT NULL, TIMESTAMP_MILLIS(service_date_ms + stop_arrival_offset_sec * 1000), NULL) AS scheduled_arrival,
+  IF(
+    stop_arrival_offset_sec IS NOT NULL AND schedule_deviation_seconds IS NOT NULL,
+    TIMESTAMP_MILLIS(service_date_ms + (stop_arrival_offset_sec + schedule_deviation_seconds) * 1000),
+    NULL
+  ) AS predicted_arrival,
+  schedule_deviation_seconds,
+  next_stop_offset_seconds,
+  phase,
+  lat,
+  lon,
+  IF(last_update_ms IS NOT NULL AND last_update_ms > 0, TIMESTAMP_MILLIS(last_update_ms), NULL) AS vehicle_updated_at
+FROM unpacked
+WHERE is_predicted = TRUE
+  AND trip_id IS NOT NULL
+  AND stop_id IS NOT NULL
+  AND service_date_ms IS NOT NULL
+  AND (active_trip_id IS NULL OR active_trip_id = trip_id)
+  AND ABS(COALESCE(schedule_deviation_seconds, 0)) < 14400
+QUALIFY ROW_NUMBER() OVER (
+  PARTITION BY DATE(TIMESTAMP_MILLIS(service_date_ms), 'America/Los_Angeles'), trip_id, observed_at
+  ORDER BY ingested_at DESC
+) = 1

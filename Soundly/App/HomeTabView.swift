@@ -33,7 +33,9 @@ struct HomeTabView: View {
     // Nearby preview appears at the top of both landing and selected-station states.
     let nearbyLinePreview: NearbyLinePreview?
     let nearbyLinePreviewMessage: String?
+    var nearestStationDistanceMeters: CLLocationDistance? = nil
     let quickStartStations: [TransitStationPair]
+    var quickSwitchStations: [TransitStationPair] = []
     let isShowingNearestQuickStart: Bool
 
     // Task keys tell SwiftUI when to rerun async work.
@@ -48,12 +50,16 @@ struct HomeTabView: View {
     let onSelectStation: (TransitStationPair) -> Void
 
     @Environment(SubscriptionManager.self) private var subscriptionManager
-    @State private var trackedArrivalID: String?
-    @AppStorage(SharedStore.autoRefreshIntervalKey, store: SharedStore.defaults) private var autoRefreshInterval = 30
+    @Environment(\.scenePhase) private var scenePhase
+    private var watchStore = TripWatchStore.shared
+    private var tipStore = OnboardingTipStore.shared
     @State private var isAlertsExpanded = false
     @State private var isProfilePillExpanded = false
     @State private var isShowingStationPicker = false
     @State private var headerDestination: HomeHeaderDestination?
+    @State private var isSwipeGuideReady = false
+    @State private var swipeGuidePeekOffset: CGFloat = 0
+    @State private var hasPlayedSwipePeekAnimation = false
 
     var body: some View {
         NavigationStack {
@@ -88,65 +94,114 @@ struct HomeTabView: View {
                 case .account:
                     AccountView()
                 case .settings:
-                    SettingsTabView(
-                        selectedTransitMethodRawValue: $selectedTransitMethodRawValue,
-                        selectedArrivalStopIDs: selectedArrivalStopIDs,
-                        selectedStationPair: selectedStationPair,
-                        selectedStationDisplayName: selectedStationDisplayName,
-                        selectedStopID: selectedStopID
-                    )
+                    SettingsTabView()
                 }
             }
-            .task(id: reloadKey) {
-                // The key changes when the selected station or transit method changes.
-                // That causes SwiftUI to cancel any old refresh loop and start a fresh one.
+            .task(id: effectiveRefreshTaskKey) {
+                guard scenePhase == .active else { return }
+                // Re-runs when the selected station, foreground phase, or effective auto-refresh interval changes.
                 await refreshArrivalsWhileVisible()
             }
             .task {
                 // Ask for location permission independently of loading station arrivals.
                 onRequestLocationAuthorization()
             }
-            .task(id: nearbyLineReloadKey) {
-                // Location can refine over time, so this refreshes the nearby preview as accuracy improves.
+            .task(id: "\(nearbyLineReloadKey)-\(shouldPollNearbyPreview)-\(scenePhase == .active)") {
+                guard scenePhase == .active, shouldPollNearbyPreview else { return }
+                // Only poll nearby-station arrivals when no station pair is selected yet (e.g. Landing Page).
                 await refreshNearbyPreviewWhileVisible()
             }
-            .task(id: shouldRunDemoShowcase) {
-                guard shouldRunDemoShowcase else { return }
+            .task(id: "\(shouldRunDemoShowcase)-\(scenePhase == .active)") {
+                guard scenePhase == .active, shouldRunDemoShowcase else { return }
                 await rotateDemoShowcaseWhileVisible()
+            }
+            .onChange(of: selectedArrivalStopIDs) { _, newStopIDs in
+                if !newStopIDs.isEmpty {
+                    tipStore.dismiss(.homePickStation)
+                }
+            }
+            .onChange(of: tipStore.pendingProQuickAction) { _, newAction in
+                handlePendingProQuickActionIfApplicable(newAction)
+            }
+            .onChange(of: tipStore.pendingTourNavigation) { _, newRequest in
+                if newRequest == .openHomeStationPicker {
+                    _ = tipStore.consumePendingTourNavigation()
+                    isShowingStationPicker = true
+                } else if newRequest == .switchToHomeTab {
+                    _ = tipStore.consumePendingTourNavigation()
+                    headerDestination = nil
+                }
+            }
+            .onAppear {
+                handlePendingProQuickActionIfApplicable(tipStore.pendingProQuickAction)
+                if tipStore.pendingTourNavigation == .openHomeStationPicker {
+                    _ = tipStore.consumePendingTourNavigation()
+                    isShowingStationPicker = true
+                }
+            }
+            .task(id: "\(selectedArrivalStopIDs.isEmpty)-\(arrivals.isEmpty)-\(tipStore.isDismissed(.homeQuickSwitchAndScroll))-\(tipStore.isDismissed(.homeSwipeToWatch))") {
+                guard !selectedArrivalStopIDs.isEmpty,
+                      !arrivals.isEmpty,
+                      tipStore.isDismissed(.homeQuickSwitchAndScroll),
+                      !tipStore.isDismissed(.homeSwipeToWatch) else {
+                    isSwipeGuideReady = false
+                    return
+                }
+                // Advance immediately in guided flow so tapping "Next" on Step 2 reveals Step 3 without lag.
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+                    isSwipeGuideReady = true
+                }
+                await playOneTimeSwipePeekIfNeeded()
             }
         }
     }
 
     private var homeTopHeader: some View {
-        HStack(alignment: .center, spacing: 12) {
-            if !isProfilePillExpanded {
-                Text("Soundly")
-                    .font(.largeTitle.bold())
-                    .transition(.opacity)
-            } else {
-                Text("Soundly")
-                    .font(.title2.bold())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-            }
+        ZStack {
+            Text("SOUNDLY")
+                .font(.system(size: 23, weight: .heavy))
+                .tracking(5.5)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .opacity(isProfilePillExpanded ? 0 : 1)
+                .scaleEffect(isProfilePillExpanded ? 0.95 : 1)
+                .animation(.spring(response: 0.32, dampingFraction: 0.82), value: isProfilePillExpanded)
+                .allowsHitTesting(false)
+                .accessibilityLabel("Soundly")
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityHidden(isProfilePillExpanded)
 
-            Spacer(minLength: 8)
+            HStack(alignment: .center, spacing: 12) {
+                #if DEBUG
+                if !isProfilePillExpanded && subscriptionManager.showDebugTierPill {
+                    DebugTierQuickTogglePill()
+                        .transition(.opacity)
+                }
+                #endif
 
-            #if DEBUG
-            if !isProfilePillExpanded && subscriptionManager.showDebugTierPill {
-                DebugTierQuickTogglePill()
-                    .transition(.opacity)
-            }
-            #endif
+                Spacer(minLength: 8)
 
-            ExpandingProfilePillMenu(isExpanded: $isProfilePillExpanded) { destination in
-                headerDestination = destination
+                ExpandingProfilePillMenu(isExpanded: $isProfilePillExpanded) { destination in
+                    headerDestination = destination
+                }
             }
         }
         .padding(.horizontal, 20)
         .padding(.top, 8)
         .padding(.bottom, 6)
+    }
+
+    private var effectiveRefreshInterval: Int {
+        subscriptionManager.isPro ? 5 : 30
+    }
+
+    private var effectiveRefreshTaskKey: String {
+        "\(reloadKey)-\(effectiveRefreshInterval)-\(scenePhase == .active)"
+    }
+
+    private var shouldPollNearbyPreview: Bool {
+        selectedStationPair == nil
     }
 
     private func refreshArrivalsWhileVisible() async {
@@ -155,20 +210,17 @@ struct HomeTabView: View {
             return
         }
 
-        var shouldShowLoading = arrivals.isEmpty
+        let interval = effectiveRefreshInterval
+        let initialShowLoading = arrivals.isEmpty
+        await onLoadArrivals(initialShowLoading)
+
+        // Off (0): load once when the station mounts, then stop auto-polling.
+        guard interval > 0 else { return }
+
         while !Task.isCancelled {
-            await onLoadArrivals(shouldShowLoading)
-            shouldShowLoading = false
-            let effectiveInterval = ProAccessRules.effectiveAutoRefreshInterval(
-                autoRefreshInterval,
-                isPro: subscriptionManager.isPro
-            )
-            if effectiveInterval > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(effectiveInterval) * 1_000_000_000)
-            } else {
-                // Off: pause refresh loop briefly
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-            }
+            try? await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000_000)
+            guard !Task.isCancelled else { break }
+            await onLoadArrivals(false)
         }
     }
 
@@ -249,8 +301,9 @@ struct HomeTabView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    ForEach(quickStartStations) { station in
+                    ForEach(Array(quickStartStations.enumerated()), id: \.element.id) { index, station in
                         Button {
+                            tipStore.dismiss(.homePickStation)
                             onSelectStation(station)
                         } label: {
                             HStack(alignment: .top, spacing: 12) {
@@ -279,30 +332,30 @@ struct HomeTabView: View {
                             .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                         }
                         .buttonStyle(.plain)
+
+                        if index == 0 && activeHomeGuideTip == .homePickStation {
+                            SoundlyGuideBubble(
+                                title: "Choose Your Station",
+                                message: "Select a Link station for live arrivals in both directions, or browse all stops.",
+                                systemImage: "location.fill",
+                                stepIndex: 1,
+                                totalSteps: SoundlyGuideTip.totalGuidedSteps,
+                                pointerEdge: .top,
+                                pointerAlignment: .leading,
+                                actionTitle: "Next",
+                                onSkipTour: {
+                                    tipStore.skipFirstTimeGuidedTour()
+                                },
+                                onDismiss: {
+                                    tipStore.advanceGuidedTour(
+                                        from: .homePickStation,
+                                        hasSelectedStation: !selectedArrivalStopIDs.isEmpty
+                                    )
+                                }
+                            )
+                            .padding(.top, 2)
+                        }
                     }
-                }
-
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Why Soundly")
-                        .font(.title3.bold())
-
-                    LandingFeatureCard(
-                        title: "Live arrivals",
-                        description: "See the next trains in minutes, with scheduled and real-time updates in one place.",
-                        systemImage: "clock.badge.checkmark"
-                    )
-
-                    LandingFeatureCard(
-                        title: "Focused for Link",
-                        description: "The 1.0 release supports Link 1 Line and 2 Line stations so visible choices return useful arrivals.",
-                        systemImage: "line.3.horizontal.decrease.circle"
-                    )
-
-                    LandingFeatureCard(
-                        title: "Soundly Pro commuter tools",
-                        description: "Upgrade anytime for Home Screen widgets, Dynamic Island countdowns, and unlimited saved routes.",
-                        systemImage: "square.grid.2x2"
-                    )
                 }
             }
             .padding()
@@ -315,116 +368,177 @@ struct HomeTabView: View {
     }
 
     private var arrivalsList: some View {
-        List {
-            if let nearestStation = nearestDetectedStation {
-                let isAlreadySelected = selectedStationPair?.id == nearestStation.id
-                let distanceLabel: String? = (nearbyLinePreview?.isDemoShowcase == false && nearbyLinePreview?.station.id == nearestStation.id)
-                    ? nearbyLinePreview?.distanceText
-                    : nil
+        ScrollViewReader { scrollProxy in
+            List {
+                if let nearestStation = nearestDetectedStation {
+                    let isAlreadySelected = selectedStationPair?.id == nearestStation.id
+                    let distanceLabel: String? = nearestStationDistanceMeters.map {
+                        NearbyLinePreview.formattedDistanceText(meters: $0)
+                    } ?? ((nearbyLinePreview?.isDemoShowcase == false && nearbyLinePreview?.station.id == nearestStation.id)
+                        ? nearbyLinePreview?.distanceText
+                        : nil)
+
+                    Section {
+                        Button {
+                            guard !isAlreadySelected else { return }
+                            HapticFeedback.playImpact(style: .medium)
+                            onSelectStation(nearestStation)
+                        } label: {
+                            HStack(spacing: 10) {
+                                ZStack {
+                                    Circle()
+                                        .fill(Color.accentColor.opacity(0.15))
+                                        .frame(width: 32, height: 32)
+                                    Image(systemName: "location.fill")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(.tint)
+                                }
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 5) {
+                                        Text("NEAREST STATION")
+                                            .font(.system(size: 10, weight: .heavy, design: .rounded))
+                                            .foregroundStyle(.secondary)
+                                        if let distanceLabel {
+                                            Text("· \(distanceLabel)")
+                                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+
+                                    Text(nearestStation.name)
+                                        .font(.subheadline.weight(.bold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                }
+
+                                Spacer(minLength: 6)
+
+                                if isAlreadySelected {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.caption2.weight(.bold))
+                                        Text("Selected")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Color.primary.opacity(0.06), in: Capsule())
+                                } else {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "arrow.triangle.2.circlepath")
+                                            .font(.caption2.weight(.bold))
+                                        Text("Select")
+                                            .font(.caption.weight(.bold))
+                                    }
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .liquidGlassCapsule(tint: .accentColor, interactive: true)
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .liquidGlassCard(cornerRadius: 20)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isAlreadySelected)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                        .listRowBackground(Color.clear)
+                    }
+                }
 
                 Section {
-                    Button {
-                        guard !isAlreadySelected else { return }
-                        HapticFeedback.playImpact(style: .medium)
-                        onSelectStation(nearestStation)
-                    } label: {
-                        HStack(spacing: 10) {
-                            ZStack {
-                                Circle()
-                                    .fill(Color.accentColor.opacity(0.15))
-                                    .frame(width: 32, height: 32)
-                                Image(systemName: "location.fill")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(.tint)
+                    // Show a summary of arrivals for the selected station, or keep nearby preview when none selected.
+                    if let selectedStationPair = selectedStationPair {
+                        // Build a preview using a limited number of arrivals (e.g., 3 each direction).
+                        let northbound = arrivals.filter { $0.routeDirection == .primary }.prefix(3)
+                        let southbound = arrivals.filter { $0.routeDirection == .secondary }.prefix(3)
+                        NearbyLineWindowCard(
+                            preview: NearbyLinePreview(
+                                station: selectedStationPair,
+                                northboundArrivals: Array(northbound),
+                                southboundArrivals: Array(southbound),
+                                distanceMeters: nil
+                            ),
+                            message: nil,
+                            selectedStopID: selectedStopID,
+                            quickSwitchStations: quickSwitchStations,
+                            onChangeStation: {
+                                isShowingStationPicker = true
+                            },
+                            onQuickSelectStation: { station in
+                                tipStore.dismiss(.homeQuickSwitchAndScroll)
+                                HapticFeedback.playNotification(type: .success)
+                                onSelectStation(station)
+                            },
+                            onSelectDirection: { direction in
+                                tipStore.dismiss(.homeQuickSwitchAndScroll)
+                                scrollToDirectionSection(direction, using: scrollProxy)
                             }
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 5) {
-                                    Text("NEAREST STATION")
-                                        .font(.system(size: 10, weight: .heavy, design: .rounded))
-                                        .foregroundStyle(.secondary)
-                                    if let distanceLabel {
-                                        Text("· \(distanceLabel)")
-                                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-
-                                Text(nearestStation.name)
-                                    .font(.subheadline.weight(.bold))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
+                        )
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                        .listRowBackground(Color.clear)
+                    } else {
+                        NearbyLineWindowCard(
+                            preview: nearbyLinePreview?.isDemoShowcase == true ? nil : nearbyLinePreview,
+                            message: nearbyLinePreviewMessage,
+                            quickSwitchStations: quickSwitchStations,
+                            onChangeStation: {
+                                isShowingStationPicker = true
+                            },
+                            onQuickSelectStation: { station in
+                                tipStore.dismiss(.homeQuickSwitchAndScroll)
+                                HapticFeedback.playNotification(type: .success)
+                                onSelectStation(station)
                             }
-
-                            Spacer(minLength: 6)
-
-                            if isAlreadySelected {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .font(.caption2.weight(.bold))
-                                    Text("Selected")
-                                        .font(.caption.weight(.semibold))
-                                }
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(Color.primary.opacity(0.06), in: Capsule())
-                            } else {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "arrow.triangle.2.circlepath")
-                                        .font(.caption2.weight(.bold))
-                                    Text("Select")
-                                        .font(.caption.weight(.bold))
-                                }
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .liquidGlassCapsule(tint: .accentColor, interactive: true)
-                            }
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .liquidGlassCard(cornerRadius: 20)
+                        )
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                        .listRowBackground(Color.clear)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(isAlreadySelected)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-                    .listRowBackground(Color.clear)
-                }
-            }
 
-            Section {
-                // Show a summary of arrivals for the selected station, or keep nearby preview when none selected.
-                if let selectedStationPair = selectedStationPair {
-                    // Build a preview using a limited number of arrivals (e.g., 3 each direction).
-                    let northbound = arrivals.filter { $0.routeDirection == .primary }.prefix(3)
-                    let southbound = arrivals.filter { $0.routeDirection == .secondary }.prefix(3)
-                    NearbyLineWindowCard(
-                        preview: NearbyLinePreview(
-                            station: selectedStationPair,
-                            northboundArrivals: Array(northbound),
-                            southboundArrivals: Array(southbound),
-                            distanceMeters: nil
-                        ),
-                        message: nil,
-                        onChangeStation: {
-                            isShowingStationPicker = true
-                        }
-                    )
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                    .listRowBackground(Color.clear)
-                } else {
-                    NearbyLineWindowCard(
-                        preview: nearbyLinePreview?.isDemoShowcase == true ? nil : nearbyLinePreview,
-                        message: nearbyLinePreviewMessage,
-                        onChangeStation: {
-                            isShowingStationPicker = true
-                        }
-                    )
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                    .listRowBackground(Color.clear)
+                    if activeHomeGuideTip == .homeQuickSwitchAndScroll {
+                        SoundlyGuideBubble(
+                            title: "Quick-Switch & Jump to Platform",
+                            message: "Touch and hold Change to switch between recent stations, or tap a direction card to scroll to those arrivals.",
+                            systemImage: "hand.tap.fill",
+                            stepIndex: 2,
+                            totalSteps: SoundlyGuideTip.totalGuidedSteps,
+                            pointerEdge: .top,
+                            pointerAlignment: .trailing,
+                            actionTitle: "Next",
+                            onSkipTour: {
+                                tipStore.skipFirstTimeGuidedTour()
+                            },
+                            onDismiss: {
+                                tipStore.advanceGuidedTour(from: .homeQuickSwitchAndScroll)
+                                if arrivals.isEmpty && !tipStore.isDismissed(.savedRoutesMapAndSwap) {
+                                    // If service is closed / no arrivals on screen right now, step straight to Saved Routes!
+                                    tipStore.advanceGuidedTour(from: .homeSwipeToWatch)
+                                }
+                            }
+                        )
+                        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 8, trailing: 16))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    } else if activeHomeGuideTip == .proLiveActivityPinned {
+                        SoundlyGuideBubble(
+                            title: "Pinned to Dynamic Island",
+                            message: "Your live train countdown stays visible on the Lock Screen and Dynamic Island until arrival.",
+                            systemImage: "bell.badge.fill",
+                            tint: Color(red: 0.14, green: 0.62, blue: 0.42),
+                            badgeText: "PRO",
+                            pointerEdge: .none,
+                            onDismiss: {
+                                tipStore.dismiss(.proLiveActivityPinned)
+                            }
+                        )
+                        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 8, trailing: 16))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    }
                 }
-            }
 
             Section {
                 // This custom filter bar mimics the screenshot's top row of rounded text filters.
@@ -478,39 +592,8 @@ struct HomeTabView: View {
                     }
                 }
             } else {
-                ForEach(groupedArrivalSections) { arrivalSection in
-                    let visibleArrivals = Array(arrivalSection.arrivals.prefix(visibleArrivalLimit).enumerated())
-                    Section {
-                        ForEach(visibleArrivals, id: \.offset) { _, arrival in
-                            let isWatching = trackedArrivalID == arrival.id && subscriptionManager.isPro
-                            ArrivalManifestRow(
-                                arrival: arrival,
-                                isWatching: isWatching
-                            )
-                            .opacity(isShowingStaleArrivals ? 0.6 : 1.0)
-                            .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
-                            .listRowBackground(Color.clear)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                Button {
-                                    toggleWatchArrival(arrival)
-                                } label: {
-                                    if isWatching {
-                                        Label("Stop", systemImage: "bell.slash.fill")
-                                    } else if subscriptionManager.isPro {
-                                        Label("Watch", systemImage: "bell.badge.fill")
-                                    } else {
-                                        Label("Watch (Pro)", systemImage: "lock.fill")
-                                    }
-                                }
-                                .tint(isWatching ? .orange : .accentColor)
-                            }
-                        }
-                    } header: {
-                        ArrivalManifestHeader(
-                            title: arrivalSection.title,
-                            count: visibleArrivals.count
-                        )
-                    }
+                ForEach(Array(groupedArrivalSections.enumerated()), id: \.element.id) { sectionIndex, arrivalSection in
+                    arrivalSectionView(for: arrivalSection, isFirstNonEmptySection: sectionIndex == firstNonEmptySectionIndex)
                 }
             }
 
@@ -566,12 +649,17 @@ struct HomeTabView: View {
                 EmptyView()
             } header: {
                 // Header shows freshness metadata without taking up a full row.
-                HStack {
+                HStack(spacing: 6) {
                     Text(isShowingStaleArrivals ? "Showing Last Update" : "Last Updated")
+                    if isLoading && !arrivals.isEmpty {
+                        ProgressView()
+                            .controlSize(.mini)
+                    }
                     Spacer()
                     if let lastUpdatedAt {
                         Text(lastUpdatedAt.formatted(date: .omitted, time: .shortened))
                             .font(.caption)
+                            .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -580,21 +668,167 @@ struct HomeTabView: View {
             }
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
-        }
-        .contentMargins(.top, 4, for: .scrollContent)
-        .scrollContentBackground(.hidden)
-        .background(Color.clear)
-        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: isShowingNearestQuickStart)
-        .overlay {
-            if isLoading && !arrivals.isEmpty {
-                // If we already have data, keep it visible and show a small overlay while refreshing.
-                ProgressView()
-                    .padding()
-                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
+            }
+            .contentMargins(.top, 4, for: .scrollContent)
+            .scrollContentBackground(.hidden)
+            .background(Color.clear)
+            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: isShowingNearestQuickStart)
+            .refreshable {
+                // Native UIRefreshControl already renders the pull-to-refresh spinner at the top.
+                await onLoadArrivals(false)
+            }
+            .onChange(of: selectedStationDisplayName) {
+                if case .home(let watchedStation, _) = watchStore.activeWatch?.source,
+                   watchedStation != selectedStationDisplayName {
+                    watchStore.cancelActiveWatch()
+                }
             }
         }
-        .refreshable {
-            await onLoadArrivals(true)
+    }
+
+    private func scrollToDirectionSection(_ direction: RouteDirection, using scrollProxy: ScrollViewProxy) {
+        guard let targetSection = groupedArrivalSections.first(where: { $0.direction == direction }) else {
+            return
+        }
+        HapticFeedback.playImpact(style: .light)
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+            scrollProxy.scrollTo(targetSection.scrollAnchorID, anchor: .top)
+        }
+    }
+
+    private var activeHomeGuideTip: SoundlyGuideTip? {
+        let hasActiveHomeWatch: Bool = {
+            guard subscriptionManager.isPro, let active = watchStore.activeWatch else { return false }
+            if case .home = active.source {
+                return true
+            }
+            return true
+        }()
+
+        return tipStore.activeHomeTip(
+            hasSelectedStation: !selectedArrivalStopIDs.isEmpty,
+            hasArrivals: !arrivals.isEmpty,
+            isSwipeReady: isSwipeGuideReady,
+            isPro: subscriptionManager.isPro,
+            hasActiveWatch: hasActiveHomeWatch
+        )
+    }
+
+    private var firstNonEmptySectionIndex: Int? {
+        groupedArrivalSections.firstIndex(where: { !$0.arrivals.isEmpty })
+    }
+
+    private func handlePendingProQuickActionIfApplicable(_ action: ProWelcomeQuickAction?) {
+        guard let action else { return }
+        switch action {
+        case .styleHomeScreenWidget:
+            _ = tipStore.consumePendingProQuickAction()
+            headerDestination = .settings
+        case .tryDynamicIslandOnHome:
+            _ = tipStore.consumePendingProQuickAction()
+            headerDestination = nil
+            isShowingStationPicker = false
+            isSwipeGuideReady = true
+            Task { @MainActor in
+                await playOneTimeSwipePeekIfNeeded(force: true)
+            }
+        case .openRoutesAndCustomIcons:
+            break
+        }
+    }
+
+    private func playOneTimeSwipePeekIfNeeded(force: Bool = false) async {
+        guard force || !hasPlayedSwipePeekAnimation else { return }
+        hasPlayedSwipePeekAnimation = true
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        guard !Task.isCancelled else { return }
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+            swipeGuidePeekOffset = -22
+        }
+        try? await Task.sleep(nanoseconds: 520_000_000)
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.80)) {
+            swipeGuidePeekOffset = 0
+        }
+    }
+
+    @ViewBuilder
+    private func arrivalSectionView(
+        for arrivalSection: ArrivalSection,
+        isFirstNonEmptySection: Bool = false
+    ) -> some View {
+        let visibleArrivals = keyedVisibleArrivals(from: arrivalSection.arrivals)
+        Section {
+            ForEach(Array(visibleArrivals.enumerated()), id: \.element.id) { rowIndex, keyed in
+                let arrival = keyed.arrival
+                let isFirstRowOfBoard = isFirstNonEmptySection && rowIndex == 0
+                let isWatching = subscriptionManager.isPro &&
+                    watchStore.isWatchingHomeArrival(arrival, stationName: selectedStationDisplayName)
+                ArrivalManifestRow(
+                    arrival: arrival,
+                    isWatching: isWatching
+                )
+                .offset(x: isFirstRowOfBoard ? swipeGuidePeekOffset : 0)
+                .opacity(isShowingStaleArrivals ? 0.6 : 1.0)
+                .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+                .listRowBackground(Color.clear)
+                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    let actionTitle = isWatching ? "Stop" : (subscriptionManager.isPro ? "Watch" : "Watch (Pro)")
+                    let actionIcon = isWatching ? "bell.slash.fill" : (subscriptionManager.isPro ? "bell.badge.fill" : "lock.fill")
+                    Button {
+                        tipStore.dismiss(.homeSwipeToWatch)
+                        toggleWatchArrival(arrival)
+                    } label: {
+                        Label(actionTitle, systemImage: actionIcon)
+                    }
+                    .tint(isWatching ? .orange : .accentColor)
+                }
+
+                if isFirstRowOfBoard && activeHomeGuideTip == .homeSwipeToWatch {
+                    SoundlyGuideBubble(
+                        title: "Swipe Left to Watch a Train",
+                        message: subscriptionManager.isPro
+                            ? "Swipe left on any arrival row for a departure alert and live Dynamic Island countdown."
+                            : "Swipe left on any arrival row to set a departure alert and preview live Lock Screen tracking.",
+                        systemImage: "bell.and.waves.left.and.right.fill",
+                        stepIndex: 3,
+                        totalSteps: SoundlyGuideTip.totalGuidedSteps,
+                        pointerEdge: .top,
+                        pointerAlignment: .trailing,
+                        actionTitle: "Next",
+                        onSkipTour: {
+                            tipStore.skipFirstTimeGuidedTour()
+                        },
+                        onDismiss: {
+                            tipStore.advanceGuidedTour(from: .homeSwipeToWatch)
+                        }
+                    )
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                }
+            }
+        } header: {
+            ArrivalManifestHeader(
+                title: arrivalSection.title,
+                count: visibleArrivals.count
+            )
+            .id(arrivalSection.scrollAnchorID)
+        }
+    }
+
+    private struct KeyedArrival: Identifiable {
+        let id: String
+        let arrival: Arrival
+    }
+
+    private func keyedVisibleArrivals(from source: [Arrival]) -> [KeyedArrival] {
+        var seenCounts: [String: Int] = [:]
+        return source.prefix(visibleArrivalLimit).map { arrival in
+            let base = arrival.stableWatchKey
+            let occurrence = seenCounts[base, default: 0]
+            seenCounts[base] = occurrence + 1
+            let uniqueID = occurrence == 0 ? base : "\(base)#\(occurrence)"
+            return KeyedArrival(id: uniqueID, arrival: arrival)
         }
     }
 
@@ -605,21 +839,21 @@ struct HomeTabView: View {
             return
         }
         HapticFeedback.playNotification(type: .success)
-        if trackedArrivalID == arrival.id {
-            LiveActivityManager.shared.stopAllActivities()
-            trackedArrivalID = nil
-        } else {
-            LiveActivityManager.shared.startActivity(for: arrival, stationName: selectedStationDisplayName)
-            trackedArrivalID = arrival.id
-        }
+        watchStore.toggleHomeWatch(
+            arrival: arrival,
+            stationName: selectedStationDisplayName,
+            isPro: subscriptionManager.isPro
+        )
     }
 }
 
 struct ArrivalSection: Identifiable {
     let title: String
+    var direction: RouteDirection? = nil
     let arrivals: [Arrival]
 
     var id: String { title }
+    var scrollAnchorID: String { "arrival-section-\(title)" }
 }
 
 struct NearbyLinePreview {
@@ -631,6 +865,10 @@ struct NearbyLinePreview {
 
     var distanceText: String? {
         guard let distanceMeters else { return nil }
+        return Self.formattedDistanceText(meters: distanceMeters)
+    }
+
+    static func formattedDistanceText(meters distanceMeters: CLLocationDistance) -> String {
         let unitPreference = SharedStore.defaults.string(forKey: SharedStore.distanceUnitKey) ?? "miles"
         if unitPreference == "kilometers" {
             let kmMeasurement = Measurement(value: distanceMeters / 1000.0, unit: UnitLength.kilometers)
@@ -657,7 +895,10 @@ private struct NearbyLineWindowCard: View {
     let preview: NearbyLinePreview?
     let message: String?
     var selectedStopID: String? = nil
+    var quickSwitchStations: [TransitStationPair] = []
     var onChangeStation: (() -> Void)? = nil
+    var onQuickSelectStation: ((TransitStationPair) -> Void)? = nil
+    var onSelectDirection: ((RouteDirection) -> Void)? = nil
 
     private var isLine2OnlyStation: Bool {
         guard let station = preview?.station else { return false }
@@ -736,7 +977,28 @@ private struct NearbyLineWindowCard: View {
                                 .liquidGlassCapsule(interactive: true)
                             }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                if !quickSwitchStations.isEmpty, let onQuickSelectStation {
+                                    Section("Quick Switch") {
+                                        ForEach(quickSwitchStations) { station in
+                                            Button {
+                                                onQuickSelectStation(station)
+                                            } label: {
+                                                Label(station.name, systemImage: "tram.fill")
+                                            }
+                                        }
+                                    }
+                                    Divider()
+                                }
+
+                                Button {
+                                    onChangeStation()
+                                } label: {
+                                    Label("Browse All Stations…", systemImage: "mappin.and.ellipse")
+                                }
+                            }
                             .accessibilityLabel("Change selected station")
+                            .accessibilityHint("Tap to browse stations, or touch and hold to quick-switch.")
                         }
                     }
 
@@ -751,14 +1013,20 @@ private struct NearbyLineWindowCard: View {
                             destination: "to Lynnwood",
                             arrivals: preview?.northboundArrivals ?? [],
                             isClosed: isClosed,
-                            isEndpoint: isNorthEndpoint
+                            isEndpoint: isNorthEndpoint,
+                            onTap: onSelectDirection.map { handler in
+                                { handler(.primary) }
+                            }
                         )
                         DirectionArrivalCard(
                             title: isLine2OnlyStation ? "Eastbound" : "Southbound",
                             destination: isLine2OnlyStation ? "to Redmond" : "to Federal Way",
                             arrivals: preview?.southboundArrivals ?? [],
                             isClosed: isClosed,
-                            isEndpoint: isSouthEndpoint
+                            isEndpoint: isSouthEndpoint,
+                            onTap: onSelectDirection.map { handler in
+                                { handler(.secondary) }
+                            }
                         )
                     }
                 }
@@ -819,16 +1087,40 @@ private struct DirectionArrivalCard: View {
     let arrivals: [Arrival]
     var isClosed: Bool = false
     var isEndpoint: Bool = false
+    var onTap: (() -> Void)? = nil
 
     var body: some View {
+        Group {
+            if let onTap, !arrivals.isEmpty {
+                Button(action: onTap) {
+                    cardContent
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Scrolls to \(title) arrivals")
+            } else {
+                cardContent
+            }
+        }
+    }
+
+    private var cardContent: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                if onTap != nil && !arrivals.isEmpty {
+                    Spacer(minLength: 2)
+                    Image(systemName: "arrow.down.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
 
             if !arrivals.isEmpty {
                 coloredArrivalTimesText { summaryMinutesText(for: $0) }
                     .font(.title2.bold())
+                    .monospacedDigit()
                     .contentTransition(.numericText())
                     .animation(.smooth(duration: 0.25), value: arrivals.map { summaryMinutesText(for: $0) }.joined(separator: ","))
                     .lineLimit(1)
@@ -859,6 +1151,7 @@ private struct DirectionArrivalCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private func summaryMinutesText(for arrival: Arrival) -> String {
@@ -884,33 +1177,6 @@ private struct DirectionArrivalCard: View {
                 .foregroundStyle(item.element.transitMethod?.lineColor ?? Color.secondary)
             return partialText + separator + arrivalText
         }
-    }
-}
-
-private struct LandingFeatureCard: View {
-    let title: String
-    let description: String
-    let systemImage: String
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: systemImage)
-                .font(.title3)
-                .foregroundStyle(.tint)
-                .frame(width: 28)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.headline)
-                Text(description)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-        }
-        .padding(16)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }
 
@@ -958,11 +1224,27 @@ private struct ArrivalManifestRow: View {
     let arrival: Arrival
     let isWatching: Bool
 
+    private var cleanedStatusSubtitle: String? {
+        if let locationText = arrival.estimatedLocationText {
+            return locationText
+        }
+        guard let statusText = arrival.statusText else {
+            return nil
+        }
+        let lower = statusText.lowercased()
+        if lower == "default" || lower == "scheduled" {
+            return nil
+        }
+        return statusText
+    }
+
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     lineBadge
+
+                    telemetryBadge
 
                     if isWatching {
                         HStack(spacing: 3) {
@@ -983,13 +1265,8 @@ private struct ArrivalManifestRow: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
 
-                if let locationText = arrival.estimatedLocationText {
-                    Text(locationText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                } else if let statusText = arrival.statusText {
-                    Text(statusText)
+                if let subtitle = cleanedStatusSubtitle {
+                    Text(subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -1000,18 +1277,50 @@ private struct ArrivalManifestRow: View {
 
             VStack(alignment: .trailing, spacing: 3) {
                 Text(arrival.relativeMinutesText)
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .font(.headline.weight(arrival.isPredicted ? .bold : .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(arrival.isPredicted ? .primary : .secondary)
                     .contentTransition(.numericText())
                     .animation(.smooth(duration: 0.25), value: arrival.relativeMinutesText)
                 Text(arrival.clockTimeText)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.subheadline.weight(.medium))
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .contentTransition(.numericText())
                     .animation(.smooth(duration: 0.25), value: arrival.clockTimeText)
             }
         }
         .padding(.vertical, 8)
+    }
+
+    @ViewBuilder
+    private var telemetryBadge: some View {
+        if arrival.isPredicted {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(Color.green)
+                    .frame(width: 6, height: 6)
+                Text("Live")
+                    .font(.caption2.weight(.semibold))
+            }
+            .foregroundStyle(.green)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Color.green.opacity(0.13), in: Capsule())
+            .accessibilityLabel("Real-time GPS prediction")
+        } else {
+            HStack(spacing: 3) {
+                Image(systemName: "clock")
+                    .font(.system(size: 9, weight: .semibold))
+                Text("Scheduled")
+                    .font(.caption2.weight(.medium))
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Color.primary.opacity(0.06), in: Capsule())
+            .accessibilityLabel("Scheduled timetable time")
+        }
     }
 
     private var lineBadge: some View {

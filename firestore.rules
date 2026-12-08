@@ -4,12 +4,17 @@ rules_version = '2';
 // Assumed Data Model
 // ===============================================================
 //
+// Soundly 3-Tier User Data & Settings Split:
+//   - Tier 1 (Account Data) + Tier 2 (Synced Preferences): stored in users/{userId} (< 1 KB typical)
+//   - Dedicated Custom Profile Photo: stored in users/{userId}/media/avatar (< 96 KB)
+//   - Tier 3 (Device-Only Settings): stored locally on-device only (not synced to Firestore)
+//
 // Collection: users
 // Document ID: {userId} (must match request.auth.uid)
-// Fields:
+// Required Fields:
 //   - uid: string (required, 1..128 chars, immutable) - Firebase Auth UID
-//   - email: string (required, 0..254 chars, matches auth token email or "" when federated provider omits email)
-//   - displayName: string (required, 0..60 chars) - Optional user display name ("" when unset)
+//   - email: string (required, 0..254 chars, matches lowercased auth token email or "" when federated provider omits email)
+//   - displayName: string (required, 0..60 chars) - User display name ("" when unset)
 //   - selectedStationID: string (required, 0..80 chars) - Selected station pair ID
 //   - selectedStopID: string (required, 0..40 chars) - Primary/legacy stop ID
 //   - selectedStopName: string (required, 0..80 chars) - Display name for selected stop
@@ -18,11 +23,21 @@ rules_version = '2';
 //   - selectedTransitMethod: string (required, enum: '1 Line' | '2 Line' | 'All Rail')
 //   - appTheme: string (required, enum: 'System' | 'Light' | 'Dark')
 //   - distanceUnit: string (required, enum: 'miles' | 'kilometers')
-//   - hapticsEnabled: bool (required)
 //   - autoRefreshInterval: int (required, enum: 0 | 5 | 10 | 30 | 60)
 //   - liveActivityDismissDelay: int (required, enum: 0 | 60 | 120 | 300 | 600)
 //   - savedRoutesJson: string (required, 2..16384 chars) - JSON-encoded [SavedRoute]
-//   - avatarBase64: string (optional, 0..98304 chars) - Base64 256x256 JPEG profile photo
+//   - createdAt: timestamp (required, recent on create, immutable on update)
+//   - updatedAt: timestamp (required, recent on create and update)
+// Optional Allowed Fields (validated strictly when present):
+//   - departureAlertLeadMinutes: int (optional, enum: 2 | 5 | 10 | 15) - Tier 2 synced departure alert lead time
+//   - hapticsEnabled: bool (optional) - Legacy backward compatibility; Tier 3 device-only going forward
+//   - avatarBase64: string (optional, 0..98304 chars) - Legacy inline avatar field kept optional for read/migration/FieldValue.delete() cleanup
+//
+// Subcollection: users/{userId}/media
+// Document ID: avatar (singleton custom profile photo document; {userId} must match request.auth.uid)
+// Required & Only Allowed Fields:
+//   - uid: string (required, 1..128 chars, must match {userId}, immutable) - Firebase Auth UID
+//   - avatarBase64: string (required, 1..98304 chars) - Base64-encoded 256x256 JPEG profile photo
 //   - createdAt: timestamp (required, recent on create, immutable on update)
 //   - updatedAt: timestamp (required, recent on create and update)
 //
@@ -88,6 +103,17 @@ service cloud.firestore {
       );
     }
 
+    function isValidOptionalDepartureAlertLeadMinutes(data) {
+      return !('departureAlertLeadMinutes' in data) ||
+        (data.departureAlertLeadMinutes is int &&
+         data.departureAlertLeadMinutes in [2, 5, 10, 15]);
+    }
+
+    function isValidOptionalHapticsEnabled(data) {
+      return !('hapticsEnabled' in data) ||
+        (data.hapticsEnabled is bool);
+    }
+
     function isValidOptionalAvatar(data) {
       return !('avatarBase64' in data) ||
         (data.avatarBase64 is string && data.avatarBase64.size() <= 98304);
@@ -120,7 +146,6 @@ service cloud.firestore {
         'selectedTransitMethod',
         'appTheme',
         'distanceUnit',
-        'hapticsEnabled',
         'autoRefreshInterval',
         'liveActivityDismissDelay',
         'savedRoutesJson',
@@ -142,10 +167,11 @@ service cloud.firestore {
         'selectedTransitMethod',
         'appTheme',
         'distanceUnit',
-        'hapticsEnabled',
         'autoRefreshInterval',
         'liveActivityDismissDelay',
         'savedRoutesJson',
+        'departureAlertLeadMinutes',
+        'hapticsEnabled',
         'avatarBase64',
         'createdAt',
         'updatedAt'
@@ -164,16 +190,39 @@ service cloud.firestore {
         validStringLength('selectedStopName', 0, 80) &&
         validStringLength('selectedNorthboundStopID', 0, 40) &&
         validStringLength('selectedSouthboundStopID', 0, 40) &&
+        data.selectedTransitMethod is string &&
         data.selectedTransitMethod in ['1 Line', '2 Line', 'All Rail'] &&
+        data.appTheme is string &&
         data.appTheme in ['System', 'Light', 'Dark'] &&
+        data.distanceUnit is string &&
         data.distanceUnit in ['miles', 'kilometers'] &&
-        data.hapticsEnabled is bool &&
         data.autoRefreshInterval is int &&
         data.autoRefreshInterval in [0, 5, 10, 30, 60] &&
         data.liveActivityDismissDelay is int &&
         data.liveActivityDismissDelay in [0, 60, 120, 300, 600] &&
         validStringLength('savedRoutesJson', 2, 16384) &&
+        isValidOptionalDepartureAlertLeadMinutes(data) &&
+        isValidOptionalHapticsEnabled(data) &&
         isValidOptionalAvatar(data) &&
+        data.createdAt is timestamp &&
+        isRecent(data.updatedAt);
+    }
+
+    function userAvatarFields() {
+      return [
+        'uid',
+        'avatarBase64',
+        'createdAt',
+        'updatedAt'
+      ];
+    }
+
+    function isValidUserAvatar(data, userId) {
+      return hasRequiredFields(userAvatarFields()) &&
+        hasOnlyAllowedFields(userAvatarFields()) &&
+        validStringLength('uid', 1, 128) &&
+        data.uid == userId &&
+        validStringLength('avatarBase64', 1, 98304) &&
         data.createdAt is timestamp &&
         isRecent(data.updatedAt);
     }
@@ -196,6 +245,24 @@ service cloud.firestore {
         uidNotModified() &&
         areImmutableFieldsUnchanged(['uid', 'createdAt']) &&
         isValidUserProfile(request.resource.data, userId);
+
+      allow delete: if isOwner(userId) && isDocOwner();
+    }
+
+    match /users/{userId}/media/avatar {
+      allow get: if isOwner(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        uidUnchanged() &&
+        isValidUserAvatar(request.resource.data, userId) &&
+        isRecent(request.resource.data.createdAt);
+
+      allow update: if isOwner(userId) &&
+        isDocOwner() &&
+        uidNotModified() &&
+        areImmutableFieldsUnchanged(['uid', 'createdAt']) &&
+        isValidUserAvatar(request.resource.data, userId);
 
       allow delete: if isOwner(userId) && isDocOwner();
     }

@@ -1,14 +1,14 @@
 import CoreLocation
 import Foundation
 
-struct TransitStation: Identifiable, Hashable, Codable {
+struct TransitStation: Identifiable, Hashable, Codable, Sendable {
     let stopID: String
     let name: String
     let subtitle: String
     let latitude: Double?
     let longitude: Double?
 
-    init(
+    nonisolated init(
         stopID: String,
         name: String,
         subtitle: String,
@@ -22,9 +22,9 @@ struct TransitStation: Identifiable, Hashable, Codable {
         self.longitude = longitude
     }
 
-    var id: String { stopID }
+    nonisolated var id: String { stopID }
 
-    var location: CLLocation? {
+    nonisolated var location: CLLocation? {
         guard let latitude, let longitude else {
             return nil
         }
@@ -32,27 +32,52 @@ struct TransitStation: Identifiable, Hashable, Codable {
         return CLLocation(latitude: latitude, longitude: longitude)
     }
 
-    static var line1Stops: [TransitStation] {
+    nonisolated static let line1Stops: [TransitStation] =
         line1StationPairs.flatMap { [$0.northboundStop, $0.southboundStop] }
-    }
 
-    static var line2Stops: [TransitStation] {
+    nonisolated static let line2Stops: [TransitStation] =
         line2StationPairs.flatMap { [$0.northboundStop, $0.southboundStop] }
-    }
 
-    static var allStationPairs: [TransitStationPair] {
+    nonisolated static let allStationPairs: [TransitStationPair] = {
         var seen: Set<String> = []
         return (line1StationPairs + line2StationPairs).filter { seen.insert($0.id).inserted }
-    }
+    }()
 
-    static let hubStationIDs: [String] = [
+    nonisolated fileprivate static let line1StationIDSet: Set<String> =
+        Set(line1StationPairs.map(\.id))
+
+    nonisolated fileprivate static let line2StationIDSet: Set<String> =
+        Set(line2StationPairs.map(\.id))
+
+    nonisolated private static let stationPairByID: [String: TransitStationPair] =
+        Dictionary(uniqueKeysWithValues: allStationPairs.map { ($0.id, $0) })
+
+    nonisolated private static let stationPairByStopID: [String: TransitStationPair] = {
+        var map: [String: TransitStationPair] = [:]
+        for pair in allStationPairs {
+            map[pair.northboundStop.stopID] = pair
+            map[pair.southboundStop.stopID] = pair
+        }
+        return map
+    }()
+
+    nonisolated private static let stopByID: [String: TransitStation] = {
+        var map: [String: TransitStation] = [:]
+        for pair in allStationPairs {
+            map[pair.northboundStop.stopID] = pair.northboundStop
+            map[pair.southboundStop.stopID] = pair.southboundStop
+        }
+        return map
+    }()
+
+    nonisolated static let hubStationIDs: [String] = [
         "Westlake Station",
         "University of Washington Station",
         "SeaTac/Airport Station",
         "Bellevue Downtown",
     ]
 
-    static let showcaseStationIDs: [String] = [
+    nonisolated static let showcaseStationIDs: [String] = [
         "Westlake Station",
         "University of Washington Station",
         "Capitol Hill Station",
@@ -61,15 +86,13 @@ struct TransitStation: Identifiable, Hashable, Codable {
         "Bellevue Downtown",
     ]
 
-    static var hubStationPairs: [TransitStationPair] {
-        hubStationIDs.compactMap { stationPair(id: $0) }
-    }
+    nonisolated static let hubStationPairs: [TransitStationPair] =
+        hubStationIDs.compactMap { stationPairByID[$0] }
 
-    static var showcaseStationPairs: [TransitStationPair] {
-        showcaseStationIDs.compactMap { stationPair(id: $0) }
-    }
+    nonisolated static let showcaseStationPairs: [TransitStationPair] =
+        showcaseStationIDs.compactMap { stationPairByID[$0] }
 
-    static func quickStartStationPairs(
+    nonisolated static func quickStartStationPairs(
         isLocationAuthorized: Bool,
         userLocation: CLLocation?
     ) -> [TransitStationPair] {
@@ -81,7 +104,7 @@ struct TransitStation: Identifiable, Hashable, Codable {
         return hubStationPairs
     }
 
-    static func stationPairs(for method: TransitMethod) -> [TransitStationPair] {
+    nonisolated static func stationPairs(for method: TransitMethod) -> [TransitStationPair] {
         switch method {
         case .line1:
             return line1StationPairs
@@ -92,7 +115,7 @@ struct TransitStation: Identifiable, Hashable, Codable {
         }
     }
 
-    static let line1StationPairs: [TransitStationPair] = [
+    nonisolated static let line1StationPairs: [TransitStationPair] = [
         TransitStationPair(
             name: "Lynnwood City Center",
             northboundStop: TransitStation(
@@ -537,7 +560,7 @@ struct TransitStation: Identifiable, Hashable, Codable {
         ),
     ]
 
-    static let line2StationPairs: [TransitStationPair] = [
+    nonisolated static let line2StationPairs: [TransitStationPair] = [
         TransitStationPair(
             name: "Lynnwood City Center",
             northboundStop: TransitStation(
@@ -931,38 +954,105 @@ struct TransitStation: Identifiable, Hashable, Codable {
         ),
     ]
 
-    static func station(for stopID: String) -> TransitStation? {
-        allStationPairs.first(where: { $0.northboundStop.stopID == stopID || $0.southboundStop.stopID == stopID })?.station(for: stopID)
+    nonisolated static func station(for stopID: String) -> TransitStation? {
+        stopByID[stopID]
     }
 
-    static func stationPair(id: String) -> TransitStationPair? {
-        allStationPairs.first { $0.id == id }
+    nonisolated static func stationPair(id: String) -> TransitStationPair? {
+        stationPairByID[id]
     }
 
-    static func stationPair(containing stopID: String) -> TransitStationPair? {
-        allStationPairs.first { $0.contains(stopID: stopID) }
+    nonisolated static func stationPair(containing stopID: String) -> TransitStationPair? {
+        stationPairByStopID[stopID]
     }
 }
 
-struct TransitStationPair: Identifiable, Hashable, Codable {
+enum StationPlatformLayout: String, Codable, Hashable, Sendable {
+    case centerIsland
+    case sidePlatforms
+
+    var displayTitle: String {
+        switch self {
+        case .centerIsland:
+            return "Center Island Platform"
+        case .sidePlatforms:
+            return "Split Side Platforms"
+        }
+    }
+
+    var compactTitle: String {
+        switch self {
+        case .centerIsland:
+            return "Island Plat"
+        case .sidePlatforms:
+            return "Side Plats"
+        }
+    }
+}
+
+struct TransitStationPair: Identifiable, Hashable, Codable, Sendable {
     let name: String
     let northboundStop: TransitStation
     let southboundStop: TransitStation
 
-    var id: String { name }
-
-    var location: CLLocation? {
-        let locations = [northboundStop.location, southboundStop.location].compactMap { $0 }
-        guard !locations.isEmpty else {
-            return nil
-        }
-
-        let latitude = locations.map(\.coordinate.latitude).reduce(0, +) / Double(locations.count)
-        let longitude = locations.map(\.coordinate.longitude).reduce(0, +) / Double(locations.count)
-        return CLLocation(latitude: latitude, longitude: longitude)
+    nonisolated init(
+        name: String,
+        northboundStop: TransitStation,
+        southboundStop: TransitStation
+    ) {
+        self.name = name
+        self.northboundStop = northboundStop
+        self.southboundStop = southboundStop
     }
 
-    func station(for stopID: String) -> TransitStation? {
+    nonisolated var id: String { name }
+
+    nonisolated private static let sidePlatformStationIDs: Set<String> = [
+        "Shoreline North/185th",
+        "Shoreline South/148th",
+        "Westlake Station",
+        "Symphony Station",
+        "Pioneer Square Station",
+        "International District/Chinatown Station",
+        "SODO Station",
+        "Mount Baker Station",
+        "Columbia City Station",
+        "Othello Station",
+        "Tukwila International Boulevard Station",
+        "Star Lake Station",
+        "South Bellevue",
+        "Bellevue Downtown",
+        "Wilburton",
+        "Spring District",
+        "Overlake Village",
+    ]
+
+    /// Physical Sound Transit platform configuration for this station.
+    nonisolated var platformLayout: StationPlatformLayout {
+        Self.sidePlatformStationIDs.contains(id) ? .sidePlatforms : .centerIsland
+    }
+
+    nonisolated var centerCoordinate: CLLocationCoordinate2D? {
+        switch (northboundStop.latitude, northboundStop.longitude, southboundStop.latitude, southboundStop.longitude) {
+        case let (nLat?, nLon?, sLat?, sLon?):
+            return CLLocationCoordinate2D(latitude: (nLat + sLat) * 0.5, longitude: (nLon + sLon) * 0.5)
+        case let (nLat?, nLon?, _, _):
+            return CLLocationCoordinate2D(latitude: nLat, longitude: nLon)
+        case let (_, _, sLat?, sLon?):
+            return CLLocationCoordinate2D(latitude: sLat, longitude: sLon)
+        default:
+            return nil
+        }
+    }
+
+    nonisolated var location: CLLocation? {
+        guard let coord = centerCoordinate else {
+            return nil
+        }
+        return CLLocation(latitude: coord.latitude, longitude: coord.longitude)
+    }
+
+    nonisolated func station(for stopID: String) -> TransitStation? {
         if northboundStop.stopID == stopID {
             return northboundStop
         }
@@ -974,29 +1064,28 @@ struct TransitStationPair: Identifiable, Hashable, Codable {
         return nil
     }
 
-    func contains(stopID: String) -> Bool {
+    nonisolated func contains(stopID: String) -> Bool {
         northboundStop.stopID == stopID || southboundStop.stopID == stopID
     }
 
-    func distance(from location: CLLocation) -> CLLocationDistance {
-        guard let stationLocation = self.location else {
+    nonisolated func distance(from location: CLLocation) -> CLLocationDistance {
+        guard let coord = centerCoordinate else {
             return .greatestFiniteMagnitude
         }
-        
-        return stationLocation.distance(from: location)
+        return CLLocation(latitude: coord.latitude, longitude: coord.longitude).distance(from: location)
     }
     
     // MARK: - Line membership helpers
     /// Returns true if this station pair belongs to the 1 Line dataset.
-    var isOnLine1: Bool {
-        TransitStation.line1StationPairs.contains { $0.id == self.id }
+    nonisolated var isOnLine1: Bool {
+        TransitStation.line1StationIDSet.contains(id)
     }
     /// Returns true if this station pair belongs to the 2 Line dataset.
-    var isOnLine2: Bool {
-        TransitStation.line2StationPairs.contains { $0.id == self.id }
+    nonisolated var isOnLine2: Bool {
+        TransitStation.line2StationIDSet.contains(id)
     }
 
-    var directionSummaryText: String {
+    nonisolated var directionSummaryText: String {
         if isOnLine2 && !isOnLine1 {
             return "Toward Lynnwood / Toward Downtown Redmond"
         }
@@ -1006,13 +1095,13 @@ struct TransitStationPair: Identifiable, Hashable, Codable {
         return "Toward Lynnwood / Toward Federal Way"
     }
 
-    static func nearestLine1Pair(to location: CLLocation) -> TransitStationPair? {
+    nonisolated static func nearestLine1Pair(to location: CLLocation) -> TransitStationPair? {
         TransitStation.line1StationPairs.min { lhs, rhs in
             lhs.distance(from: location) < rhs.distance(from: location)
         }
     }
 
-    static func nearestStationPair(to location: CLLocation, for method: TransitMethod) -> TransitStationPair? {
+    nonisolated static func nearestStationPair(to location: CLLocation, for method: TransitMethod) -> TransitStationPair? {
         TransitStation.stationPairs(for: method).min { lhs, rhs in
             lhs.distance(from: location) < rhs.distance(from: location)
         }

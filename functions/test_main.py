@@ -1,18 +1,22 @@
-import unittest
+import concurrent.futures
+import gzip
+import json
 import sys
+import threading
+import time
 import types
+import unittest
 from unittest.mock import Mock, patch
 
-fake_requests = types.SimpleNamespace(
-    get=Mock(),
-    RequestException=Exception,
-)
+try:
+    import requests  # noqa: F401
+except ImportError:
+    sys.modules["requests"] = types.SimpleNamespace(get=Mock(), RequestException=Exception)
 fake_https_fn = types.SimpleNamespace(
     Response=lambda body, status=200, headers=None: FakeResponse(body, status, headers),
     Request=object,
     on_request=lambda **kwargs: (lambda function: function),
 )
-sys.modules.setdefault("requests", fake_requests)
 fake_scheduler_fn = types.SimpleNamespace(
     on_schedule=lambda **kwargs: (lambda function: function),
     Timezone=lambda name: name,
@@ -20,6 +24,7 @@ fake_scheduler_fn = types.SimpleNamespace(
 fake_options = types.SimpleNamespace(
     set_global_options=lambda **kwargs: None,
     SupportedRegion=types.SimpleNamespace(US_WEST1="us-west1"),
+    MemoryOption=types.SimpleNamespace(MB_512=512),
 )
 sys.modules.setdefault(
     "firebase_functions",
@@ -27,6 +32,7 @@ sys.modules.setdefault(
 )
 sys.modules.setdefault("firebase_functions.params", types.SimpleNamespace(SecretParam=lambda name: name))
 
+import arrivals_proxy
 import main
 
 
@@ -40,6 +46,47 @@ class FakeResponse:
         self.body = body
         self.status = status
         self.headers = headers or {}
+
+
+class FakeFirestoreDocSnap:
+    def __init__(self, data):
+        self._data = data
+
+    @property
+    def exists(self):
+        return self._data is not None
+
+    def to_dict(self):
+        return self._data
+
+
+class FakeFirestoreDocRef:
+    def __init__(self, store, key):
+        self._store = store
+        self._key = key
+
+    def get(self):
+        return FakeFirestoreDocSnap(self._store.get(self._key))
+
+    def set(self, data):
+        self._store[self._key] = data
+
+
+class FakeFirestoreCollection:
+    def __init__(self, store):
+        self._store = store
+
+    def document(self, doc_id):
+        return FakeFirestoreDocRef(self._store, doc_id)
+
+
+class FakeFirestoreClient:
+    def __init__(self):
+        self.collections = {}
+
+    def collection(self, name):
+        col = self.collections.setdefault(name, {})
+        return FakeFirestoreCollection(col)
 
 
 class GetArrivalsTests(unittest.TestCase):
@@ -62,7 +109,7 @@ class GetArrivalsTests(unittest.TestCase):
 
     def test_success_passes_window_params_and_caches_response(self):
         upstream_response = Mock()
-        upstream_response.text = '{"data": {"entry": {"arrivalsAndDepartures": []}}}'
+        upstream_response.text = '{"currentTime": 1795389500000, "data": {"entry": {"arrivalsAndDepartures": []}}}'
         upstream_response.raise_for_status.return_value = None
 
         with patch.dict(main.os.environ, {"OBA_API_KEY": "test-key"}, clear=True), \
@@ -72,10 +119,182 @@ class GetArrivalsTests(unittest.TestCase):
             second_response = main.get_arrivals(FakeRequest({"stopId": "40_990003", "minutesAfter": "75"}))
 
         self.assertEqual(first_response.status, 200)
+        self.assertEqual(first_response.headers.get("X-Soundly-Source"), "UPSTREAM_LIVE")
         self.assertEqual(second_response.status, 200)
+        self.assertEqual(second_response.headers.get("X-Soundly-Source"), "L1_FRESH")
         self.assertEqual(mock_get.call_count, 1)
         self.assertEqual(mock_get.call_args.kwargs["params"]["minutesBefore"], 0)
         self.assertEqual(mock_get.call_args.kwargs["params"]["minutesAfter"], 75)
+
+    def test_single_flight_coalesces_concurrent_requests_to_one_upstream_call(self):
+        call_counter = 0
+        counter_lock = threading.Lock()
+
+        def slow_upstream_get(*args, **kwargs):
+            nonlocal call_counter
+            with counter_lock:
+                call_counter += 1
+            time.sleep(0.05)
+            resp = Mock()
+            resp.text = '{"currentTime": 1795389505000, "data": {"entry": {"arrivalsAndDepartures": []}}}'
+            resp.raise_for_status.return_value = None
+            return resp
+
+        fake_req = types.SimpleNamespace(get=slow_upstream_get, RequestException=Exception)
+        l1 = {}
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+            futures = [
+                pool.submit(
+                    arrivals_proxy.resolve_arrivals,
+                    stop_id="40_990003",
+                    minutes_before=0,
+                    minutes_after=60,
+                    min_observed_at_ms=0,
+                    api_key="test-key",
+                    l1_cache=l1,
+                    requests_module=fake_req,
+                )
+                for _ in range(16)
+            ]
+            results = [f.result() for f in futures]
+
+        self.assertEqual(call_counter, 1)
+        self.assertTrue(all(status == 200 for _, status, _ in results))
+
+    def test_monotonic_guard_prevents_older_payload_overwriting_newer_state(self):
+        fs = FakeFirestoreClient()
+        l1 = {}
+        newer_body = '{"currentTime": 2000000, "data": {"entry": {"arrivalsAndDepartures": [{"tripId": "new"}]}}}'
+        older_body = '{"currentTime": 1000000, "data": {"entry": {"arrivalsAndDepartures": [{"tripId": "old"}]}}}'
+
+        resp_new = Mock(text=newer_body)
+        resp_new.raise_for_status.return_value = None
+        resp_old = Mock(text=older_body)
+        resp_old.raise_for_status.return_value = None
+
+        req_mod = types.SimpleNamespace(get=Mock(side_effect=[resp_new, resp_old]), RequestException=Exception)
+
+        # First call at t=100 stores currentTime=2000000
+        arrivals_proxy.resolve_arrivals(
+            stop_id="40_990003",
+            minutes_before=0,
+            minutes_after=60,
+            min_observed_at_ms=0,
+            api_key="k",
+            l1_cache=l1,
+            requests_module=req_mod,
+            fs_client=fs,
+            now_fn=lambda: 100.0,
+        )
+        # Second call at t=120 (after fresh TTL expired) receives out-of-order older currentTime=1000000
+        body, status, _ = arrivals_proxy.resolve_arrivals(
+            stop_id="40_990003",
+            minutes_before=0,
+            minutes_after=60,
+            min_observed_at_ms=0,
+            api_key="k",
+            l1_cache=l1,
+            requests_module=req_mod,
+            fs_client=fs,
+            now_fn=lambda: 120.0,
+        )
+
+        self.assertEqual(status, 200)
+        self.assertIn('"new"', body)
+
+    def test_ap_stale_fallback_serves_200_during_oba_outage(self):
+        fs = FakeFirestoreClient()
+        l1 = {}
+        good_body = '{"currentTime": 1795389500000, "data": {"entry": {"arrivalsAndDepartures": [{"tripId": "t1"}]}}}'
+        good_resp = Mock(text=good_body)
+        good_resp.raise_for_status.return_value = None
+
+        # Populate L1/L2 at t=1000.0
+        arrivals_proxy.resolve_arrivals(
+            stop_id="40_990003",
+            minutes_before=0,
+            minutes_after=60,
+            min_observed_at_ms=0,
+            api_key="k",
+            l1_cache=l1,
+            requests_module=types.SimpleNamespace(get=Mock(return_value=good_resp), RequestException=Exception),
+            fs_client=fs,
+            now_fn=lambda: 1000.0,
+        )
+
+        # Clear L1 (simulate cold Cloud Run instance) & simulate OBA 503 outage 45s later (t=1045.0).
+        l1.clear()
+        failing_req = types.SimpleNamespace(
+            get=Mock(side_effect=Exception("OBA timeout")),
+            RequestException=Exception,
+        )
+        body, status, headers = arrivals_proxy.resolve_arrivals(
+            stop_id="40_990003",
+            minutes_before=0,
+            minutes_after=60,
+            min_observed_at_ms=0,
+            api_key="k",
+            l1_cache=l1,
+            requests_module=failing_req,
+            fs_client=fs,
+            now_fn=lambda: 1045.0,
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["X-Soundly-Source"], "L2_STALE_FALLBACK")
+        self.assertIn('"t1"', body)
+
+    def test_ap_l3_static_gtfs_fallback_when_oba_dark_beyond_180s(self):
+        fs = FakeFirestoreClient()
+        now_sec = 2000.0
+        now_ms = int(now_sec * 1000)
+
+        # Seed static schedule fallback in Firestore for stop `40_990003`.
+        fs.collection("schedule_fallback").document("40_990003").set(
+            {
+                "stop_id": "40_990003",
+                "departures": [
+                    {
+                        "tripId": "40_trip_in_window",
+                        "routeShortName": "1 Line",
+                        "tripHeadsign": "Lynnwood City Center",
+                        "scheduledArrivalTime": now_ms + 10 * 60 * 1000,
+                    },
+                    {
+                        "tripId": "40_trip_too_late",
+                        "routeShortName": "1 Line",
+                        "tripHeadsign": "Lynnwood City Center",
+                        "scheduledArrivalTime": now_ms + 180 * 60 * 1000,
+                    },
+                ],
+            }
+        )
+
+        failing_req = types.SimpleNamespace(
+            get=Mock(side_effect=Exception("OBA completely down")),
+            RequestException=Exception,
+        )
+        body, status, headers = arrivals_proxy.resolve_arrivals(
+            stop_id="40_990003",
+            minutes_before=0,
+            minutes_after=60,
+            min_observed_at_ms=0,
+            api_key="k",
+            l1_cache={},
+            requests_module=failing_req,
+            fs_client=fs,
+            now_fn=lambda: now_sec,
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["X-Soundly-Source"], "L3_STATIC_GTFS")
+        decoded = json.loads(body)
+        arrivals = decoded["data"]["entry"]["arrivalsAndDepartures"]
+        self.assertEqual(len(arrivals), 1)
+        self.assertEqual(arrivals[0]["tripId"], "40_trip_in_window")
+        self.assertEqual(arrivals[0]["predictedArrivalTime"], 0)
+        self.assertEqual(arrivals[0]["status"], "scheduled")
 
 
 if __name__ == "__main__":

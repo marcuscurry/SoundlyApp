@@ -97,10 +97,17 @@ struct SoundlyProPaywallView: View {
         ),
         FeatureRowItem(
             id: "turbo",
-            title: "5s & 10s Turbo Refresh",
-            subtitle: "Hyper-responsive arrival updates during peak rush hour.",
+            title: "5s Turbo Refresh",
+            subtitle: "Automatic high-frequency arrival updates while viewing trains.",
             systemImage: "bolt.fill",
             tint: .orange
+        ),
+        FeatureRowItem(
+            id: "stats",
+            title: "Station Leaderboard & Trip Log",
+            subtitle: "Per-station visits, boards, deboards, and chronological on-device ride history.",
+            systemImage: "chart.bar.xaxis",
+            tint: .purple
         ),
         FeatureRowItem(
             id: "power",
@@ -184,7 +191,7 @@ struct SoundlyProPaywallView: View {
                 }
                 Button("Later", role: .cancel) {}
             } message: {
-                Text("Commuter Unlock gives you Soundly Pro forever. Since Apple doesn't automatically cancel active Monthly or Annual plans when buying a lifetime unlock, tap Manage Subscriptions to turn off auto-renew.")
+                Text("Soundly Pro: Emerald gives you Soundly Pro forever. Since Apple doesn't automatically cancel active Explorer or Commuter plans when buying a lifetime unlock, tap Manage Subscriptions to turn off auto-renew.")
             }
             .task {
                 await subscriptionManager.loadProductsIfNeeded()
@@ -322,7 +329,7 @@ struct SoundlyProPaywallView: View {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "info.circle.fill")
                         .foregroundStyle(.orange)
-                    Text("You currently have an active recurring subscription. After purchasing Commuter Unlock, tap Manage Subscriptions to turn off auto-renew so Apple doesn't bill you again.")
+                    Text("You currently have an active recurring subscription. After purchasing Emerald, tap Manage Subscriptions to turn off auto-renew so Apple doesn't bill you again.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -380,10 +387,16 @@ struct SoundlyProPaywallView: View {
                     }
                 }
 
-                Text(productID.subtitleText)
+                HStack(alignment: .center, spacing: 6) {
+                    Text(
+                        subscriptionManager.eligibleFreeTrialDuration(for: productID).map {
+                            "\(ProAccessRules.proseTrialPhrase(value: $0.value, unit: $0.unit)) free · \(productID.subtitleText)"
+                        } ?? productID.subtitleText
+                    )
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .padding(.leading, 30)
+                }
+                .padding(.leading, 30)
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -403,8 +416,21 @@ struct SoundlyProPaywallView: View {
         let storeProduct = subscriptionManager.product(for: selectedProductID)
         let priceText = storeProduct?.displayPrice ?? selectedProductID.fallbackPriceText
         let isAlreadyOnSelected = subscriptionManager.storeKitPlan == selectedProductID.planKind
+        let eligibleTrial = subscriptionManager.eligibleFreeTrialDuration(for: selectedProductID)
+        let ctaTitle = ProAccessRules.primaryPurchaseButtonTitle(
+            productID: selectedProductID,
+            priceText: priceText,
+            isCurrentPlan: isAlreadyOnSelected,
+            eligibleTrialTitle: eligibleTrial.map { ProAccessRules.hyphenatedTrialTitle(value: $0.value, unit: $0.unit) }
+        )
+        let trialCaption = ProAccessRules.trialDisclosureText(
+            productID: selectedProductID,
+            priceText: priceText,
+            isCurrentPlan: isAlreadyOnSelected,
+            eligibleTrialProse: eligibleTrial.map { ProAccessRules.proseTrialPhrase(value: $0.value, unit: $0.unit) }
+        )
 
-        return VStack(spacing: 10) {
+        return VStack(spacing: 8) {
             Button {
                 Task {
                     let outcome = await subscriptionManager.purchase(
@@ -422,7 +448,7 @@ struct SoundlyProPaywallView: View {
                         ProgressView()
                             .tint(.white)
                     } else {
-                        Text(isAlreadyOnSelected ? "Current Plan" : "Continue · \(priceText) \(selectedProductID.periodSuffix)")
+                        Text(ctaTitle)
                             .font(.headline.weight(.semibold))
                     }
                 }
@@ -433,6 +459,13 @@ struct SoundlyProPaywallView: View {
             }
             .buttonStyle(.plain)
             .disabled(subscriptionManager.isPurchasing || isAlreadyOnSelected)
+
+            if let trialCaption {
+                Text(trialCaption)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
         }
     }
 
@@ -442,7 +475,7 @@ struct SoundlyProPaywallView: View {
                 Image(systemName: "checkmark.seal.fill")
                     .font(.title3)
                     .foregroundStyle(.green)
-                Text("Commuter Unlock Active")
+                Text("Soundly Pro: Emerald Active")
                     .font(.headline)
             }
 
@@ -515,7 +548,7 @@ struct SoundlyProPaywallView: View {
 
     private var legalDisclosureFooter: some View {
         VStack(alignment: .center, spacing: 8) {
-            Text("Monthly and Annual plans automatically renew unless canceled at least 24 hours before the end of the current billing period. Manage or cancel anytime in App Store Account Settings. Commuter Unlock is a one-time purchase.")
+            Text("Explorer (monthly) and Commuter (annual) plans automatically renew unless canceled at least 24 hours before the end of the current billing period. Manage or cancel anytime in App Store Account Settings. Emerald is a one-time lifetime purchase.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

@@ -35,8 +35,14 @@ struct SoundlyApp: App {
                     }
                     _ = authManager.handleOpenURL(url)
                 }
+                .task {
+                    RideLocationTracker.shared.handleScenePhaseChange(isActive: scenePhase == .active)
+                }
                 .onChange(of: scenePhase) { _, newPhase in
+                    RideLocationTracker.shared.handleScenePhaseChange(isActive: newPhase == .active)
                     if newPhase == .active {
+                        LiveActivityManager.shared.cleanUpLingeringActivities()
+                        TripWatchStore.shared.expireIfPastArrival()
                         Task {
                             await subscriptionManager.refreshEntitlements()
                         }

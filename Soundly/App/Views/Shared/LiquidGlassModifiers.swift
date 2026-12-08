@@ -50,12 +50,14 @@ struct SlidingLiquidGlassPicker<Option: Hashable>: View {
                     ForEach(items) { item in
                         let isSelected = animatedSelection == item.value
                         Button {
-                            guard selection != item.value else { return }
+                            guard animatedSelection != item.value || selection != item.value else { return }
                             HapticFeedback.playImpact(style: .light)
                             withAnimation(.spring(response: 0.34, dampingFraction: 0.76)) {
                                 animatedSelection = item.value
                             }
-                            selection = item.value
+                            if selection != item.value {
+                                selection = item.value
+                            }
                         } label: {
                             Text(item.title)
                                 .font(.subheadline.weight(.medium))
