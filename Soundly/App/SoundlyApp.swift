@@ -45,6 +45,9 @@ struct SoundlyApp: App {
                         TripWatchStore.shared.expireIfPastArrival()
                         Task {
                             await subscriptionManager.refreshEntitlements()
+                            if let activeUser = authManager.currentUser {
+                                await profileSync.flushPendingAvatarIfNeeded(for: activeUser)
+                            }
                         }
                     }
                 }

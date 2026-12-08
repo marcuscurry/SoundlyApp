@@ -122,7 +122,7 @@ struct SoundlyProPaywallView: View {
         @Bindable var bindableSub = subscriptionManager
 
         NavigationStack {
-            ScrollView {
+            ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 20) {
                     heroHeaderCard
 

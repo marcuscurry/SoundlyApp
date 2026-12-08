@@ -113,7 +113,14 @@ struct TransitAPI {
                         decodedResponse.data.entry.arrivalsAndDepartures,
                         method: method
                     )
-                    let alerts = decodedResponse.data.references?.situations ?? []
+                    let alerts = Self.sanitizedAlerts(
+                        decodedResponse.data.references?.situations ?? [],
+                        routes: decodedResponse.data.references?.routes ?? [],
+                        entrySituationIDs: decodedResponse.data.entry.situationIds ?? [],
+                        rawArrivals: decodedResponse.data.entry.arrivalsAndDepartures,
+                        queriedStopID: stopID,
+                        method: method
+                    )
                     return (arrivals, alerts)
                 } catch {
                     #if DEBUG
@@ -187,6 +194,148 @@ struct TransitAPI {
                     key = "\(arrival.routeLabel)|\(arrival.tripHeadsign)|\(arrival.effectiveArrivalTimeMs)"
                 }
                 return seenArrivalKeys.insert(key).inserted
+            }
+    }
+
+    static func sanitizedAlerts(
+        _ situations: [TransitAlert],
+        routes: [OneBusAwayRouteReference] = [],
+        entrySituationIDs: [String] = [],
+        rawArrivals: [Arrival] = [],
+        queriedStopID: String = "",
+        method: TransitMethod = .allRail,
+        now: Date = .now
+    ) -> [TransitAlert] {
+        guard !situations.isEmpty else { return [] }
+
+        var routeShortNameByID: [String: String] = [:]
+        for route in routes {
+            let candidate = (route.shortName ?? route.longName ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !candidate.isEmpty {
+                routeShortNameByID[route.id] = candidate
+            }
+        }
+
+        // Map alert IDs referenced directly on Link rail arrivals to their Link route labels.
+        var arrivalLinkedRouteNamesByAlertID: [String: [String]] = [:]
+        for arrival in rawArrivals where TransitMethod.allRail.matches(routeShortName: arrival.routeLabel) {
+            for situationID in arrival.situationIDs ?? [] {
+                var list = arrivalLinkedRouteNamesByAlertID[situationID, default: []]
+                if !list.contains(arrival.routeLabel) {
+                    list.append(arrival.routeLabel)
+                }
+                arrivalLinkedRouteNamesByAlertID[situationID] = list
+            }
+        }
+
+        let stopReferencedIDs = Set(entrySituationIDs)
+        let linkArrivalReferencedIDs = Set(arrivalLinkedRouteNamesByAlertID.keys)
+
+        var enriched: [TransitAlert] = []
+        for situation in situations {
+            let hasRawSummary = !(situation.summary?.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            let hasRawDesc = !(situation.description?.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            guard hasRawSummary || hasRawDesc else { continue }
+            guard situation.isActive(at: now) else { continue }
+
+            var mappedRouteNames: [String] = situation.affectedRouteShortNames ?? []
+            var explicitlyTargetsNonLinkRoutesOnly = false
+
+            if let affects = situation.allAffects, !affects.isEmpty {
+                let affectedRouteIDs = affects.compactMap(\.routeID).filter { !$0.isEmpty }
+                let targetsQueriedStop = !queriedStopID.isEmpty && affects.contains { $0.stopID == queriedStopID }
+
+                var resolvedFromAffects: [String] = []
+                for routeID in affectedRouteIDs {
+                    if let shortName = routeShortNameByID[routeID] {
+                        if !resolvedFromAffects.contains(shortName) {
+                            resolvedFromAffects.append(shortName)
+                        }
+                    } else if routeID.uppercased().contains("100479") {
+                        if !resolvedFromAffects.contains("1 Line") {
+                            resolvedFromAffects.append("1 Line")
+                        }
+                    } else if routeID.uppercased().contains("2LINE") {
+                        if !resolvedFromAffects.contains("2 Line") {
+                            resolvedFromAffects.append("2 Line")
+                        }
+                    }
+                }
+
+                for name in resolvedFromAffects where !mappedRouteNames.contains(name) {
+                    mappedRouteNames.append(name)
+                }
+
+                // If `allAffects` explicitly targets specific routes and every resolved route is a non-Link bus route
+                // (not targeting this stop and not attached to a Link rail arrival), exclude it from Link alerts.
+                if !resolvedFromAffects.isEmpty,
+                   !resolvedFromAffects.contains(where: { TransitMethod.allRail.matches(routeShortName: $0) }),
+                   !targetsQueriedStop,
+                   !stopReferencedIDs.contains(situation.id),
+                   !linkArrivalReferencedIDs.contains(situation.id) {
+                    explicitlyTargetsNonLinkRoutesOnly = true
+                }
+            }
+
+            guard !explicitlyTargetsNonLinkRoutesOnly else { continue }
+
+            if let arrivalRoutes = arrivalLinkedRouteNamesByAlertID[situation.id] {
+                for name in arrivalRoutes where !mappedRouteNames.contains(name) {
+                    mappedRouteNames.append(name)
+                }
+            }
+
+            let updatedAlert = situation.withAffectedRouteShortNames(mappedRouteNames)
+            guard updatedAlert.isRelevant(for: method) else { continue }
+            enriched.append(updatedAlert)
+        }
+
+        return deduplicatedAndSortedAlerts(enriched)
+    }
+
+    /// Deduplicates alerts across northbound/southbound platform queries by ID and identical normalized text,
+    /// merging affected line badges and sorting active train disruptions ahead of schedule/facility notices.
+    static func deduplicatedAndSortedAlerts(_ alerts: [TransitAlert]) -> [TransitAlert] {
+        guard !alerts.isEmpty else { return [] }
+
+        var mergedByContentKey: [String: TransitAlert] = [:]
+        var seenIDs: Set<String> = []
+        var insertionOrder: [String] = []
+
+        for alert in alerts {
+            guard seenIDs.insert(alert.id).inserted else { continue }
+
+            let contentKey = "\(alert.cleanTitle.lowercased())||\(alert.descriptionText.lowercased())"
+            if let existing = mergedByContentKey[contentKey] {
+                var combinedNames = existing.affectedRouteShortNames ?? []
+                for name in alert.affectedRouteShortNames ?? [] where !combinedNames.contains(name) {
+                    combinedNames.append(name)
+                }
+                mergedByContentKey[contentKey] = existing.withAffectedRouteShortNames(combinedNames)
+            } else {
+                mergedByContentKey[contentKey] = alert
+                insertionOrder.append(contentKey)
+            }
+        }
+
+        var orderIndexByKey: [String: Int] = [:]
+        for (idx, key) in insertionOrder.enumerated() {
+            orderIndexByKey[key] = idx
+        }
+
+        return insertionOrder
+            .compactMap { mergedByContentKey[$0] }
+            .sorted { lhs, rhs in
+                if lhs.category != rhs.category {
+                    return lhs.category < rhs.category
+                }
+                if let lTime = lhs.creationTime, let rTime = rhs.creationTime, lTime != rTime {
+                    return lTime > rTime
+                }
+                let lKey = "\(lhs.cleanTitle.lowercased())||\(lhs.descriptionText.lowercased())"
+                let rKey = "\(rhs.cleanTitle.lowercased())||\(rhs.descriptionText.lowercased())"
+                return (orderIndexByKey[lKey] ?? 0) < (orderIndexByKey[rKey] ?? 0)
             }
     }
 
@@ -320,10 +469,18 @@ private struct OneBusAwayResponseData: Decodable {
     let references: OneBusAwayReferences?
 }
 
+struct OneBusAwayRouteReference: Decodable, Sendable {
+    let id: String
+    let shortName: String?
+    let longName: String?
+}
+
 private struct OneBusAwayReferences: Decodable {
     let situations: [TransitAlert]?
+    let routes: [OneBusAwayRouteReference]?
 }
 
 private struct OneBusAwayEntry: Decodable {
     let arrivalsAndDepartures: [Arrival]
+    let situationIds: [String]?
 }

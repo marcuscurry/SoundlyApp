@@ -2188,7 +2188,19 @@ final class SoundlyTests: XCTestCase {
             .homePickStation
         )
 
-        // 2. Once a station is selected, .homeQuickSwitchAndScroll takes priority over .homeSwipeToWatch
+        // 1b. Replaying the guide when a station is already selected still starts at Step 1 (.homePickStation)
+        XCTAssertEqual(
+            store.activeHomeTip(
+                hasSelectedStation: true,
+                hasArrivals: true,
+                isSwipeReady: true,
+                isPro: false,
+                hasActiveWatch: false
+            ),
+            .homePickStation
+        )
+
+        // 2. Once Step 1 is dismissed, .homeQuickSwitchAndScroll (Tap a Direction Box) takes priority over .homeSwipeToWatch
         store.dismiss(.homePickStation)
         XCTAssertEqual(
             store.activeHomeTip(
@@ -2250,11 +2262,25 @@ final class SoundlyTests: XCTestCase {
         XCTAssertFalse(store.isFirstTimeGuidedTourComplete)
 
         store.advanceGuidedTour(from: .savedRoutesMapAndSwap)
-        XCTAssertTrue(store.isFirstTimeGuidedTourComplete)
+        XCTAssertEqual(store.consumePendingTourNavigation(), .switchToHomeTab)
+        XCTAssertFalse(store.isFirstTimeGuidedTourComplete)
         XCTAssertEqual(store.activeSavedRoutesTip(hasActiveRoutes: true, isPro: true), .proRoutesAndRideStats)
         XCTAssertNil(store.activeSavedRoutesTip(hasActiveRoutes: true, isPro: false))
+        XCTAssertEqual(
+            store.activeHomeTip(
+                hasSelectedStation: true,
+                hasArrivals: false,
+                isSwipeReady: false,
+                isPro: false,
+                hasActiveWatch: false
+            ),
+            .homeFeedbackAndReporting
+        )
 
-        // Skip tour dismisses all 4 guided steps in one tap without touching Pro follow-up tips
+        store.advanceGuidedTour(from: .homeFeedbackAndReporting)
+        XCTAssertTrue(store.isFirstTimeGuidedTourComplete)
+
+        // Skip tour dismisses all 5 guided steps in one tap without touching Pro follow-up tips
         store.resetAllGuides()
         XCTAssertFalse(store.isFirstTimeGuidedTourComplete)
         store.skipFirstTimeGuidedTour()
@@ -3037,6 +3063,595 @@ final class SoundlyTests: XCTestCase {
         let decodedPNG = try XCTUnwrap(AvatarImageHelper.decodeImage(from: compressedFromPNG))
         XCTAssertEqual(decodedPNG.size.width, AvatarImageHelper.targetDimension, accuracy: 1.0)
         XCTAssertEqual(decodedPNG.size.height, AvatarImageHelper.targetDimension, accuracy: 1.0)
+
+        // Verify file-URL downsampling path used by FileRepresentation(importedContentType: .image)
+        let tempImageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SoundlyAvatarFileRep-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: tempImageURL) }
+        try pngData.write(to: tempImageURL, options: [.atomic])
+
+        let compressedFromFileURL = try XCTUnwrap(AvatarImageHelper.makeCompressedBase64(fromFileURL: tempImageURL))
+        XCTAssertLessThanOrEqual(compressedFromFileURL.count, AvatarImageHelper.maxBase64Length)
+        let decodedFileImg = try XCTUnwrap(AvatarImageHelper.decodeImage(from: compressedFromFileURL))
+        XCTAssertEqual(decodedFileImg.size.width, AvatarImageHelper.targetDimension, accuracy: 1.0)
+        XCTAssertEqual(decodedFileImg.size.height, AvatarImageHelper.targetDimension, accuracy: 1.0)
+    }
+
+    @MainActor
+    func testAvatarScopedDefaultsBackupHealsDisplacedDiskFileAndBlocksCacheMissErase() throws {
+        let suiteName = "SoundlyTests.AvatarSelfHeal.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempBaseDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SoundlyAvatarSelfHeal-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempBaseDir) }
+
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 320, height: 320))
+        let image = renderer.image { ctx in
+            UIColor.systemGreen.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 320, height: 320))
+        }
+        let base64 = try XCTUnwrap(AvatarImageHelper.makeCompressedBase64(from: image))
+        let uid = "self-heal-rider-uid"
+
+        // Save to both disk and scoped UserDefaults backup
+        XCTAssertTrue(
+            AvatarImageHelper.saveLocalAvatarBase64(
+                base64,
+                forUID: uid,
+                baseDirectory: tempBaseDir,
+                defaults: defaults
+            )
+        )
+        let primaryFileURL = AvatarImageHelper.avatarFileURL(forUID: uid, baseDirectory: tempBaseDir)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: primaryFileURL.path))
+
+        // Simulate app container rotation wiping the disk file while App Group UserDefaults survives
+        try FileManager.default.removeItem(at: primaryFileURL)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: primaryFileURL.path))
+
+        let recovered = AvatarImageHelper.loadLocalAvatarBase64(
+            forUID: uid,
+            baseDirectory: tempBaseDir,
+            defaults: defaults
+        )
+        XCTAssertEqual(recovered, base64)
+        // Disk file is automatically restored on read
+        XCTAssertTrue(FileManager.default.fileExists(atPath: primaryFileURL.path))
+
+        // Deleting clears both disk file and scoped UserDefaults backup
+        AvatarImageHelper.deleteLocalAvatar(forUID: uid, baseDirectory: tempBaseDir, defaults: defaults)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: primaryFileURL.path))
+        XCTAssertEqual(
+            AvatarImageHelper.loadLocalAvatarBase64(forUID: uid, baseDirectory: tempBaseDir, defaults: defaults),
+            ""
+        )
+
+        // Verify Firestore offline cache miss (`isFromCache: true, remoteExists: false`) never erases a saved photo
+        let syncService = UserProfileSyncService()
+        XCTAssertFalse(
+            syncService.shouldApplyIncomingRemoteAvatar(
+                remoteExists: false,
+                remoteBase64: "",
+                isFromCache: true,
+                hasPendingLocalWrites: false,
+                forUID: uid,
+                in: defaults
+            )
+        )
+        // Authoritative server deletion (`isFromCache: false, remoteExists: false`) with no pending upload is allowed
+        XCTAssertTrue(
+            syncService.shouldApplyIncomingRemoteAvatar(
+                remoteExists: false,
+                remoteBase64: "",
+                isFromCache: false,
+                hasPendingLocalWrites: false,
+                forUID: uid,
+                in: defaults
+            )
+        )
+    }
+
+    func testTransitAlertCleansHTMLDeduplicatesHeadlineAndExtractsURL() throws {
+        let alert = TransitAlert(
+            id: "40_alert_1",
+            summary: LocalizedStringValue(
+                lang: nil,
+                value: "Service Alert: 1 Line &amp; 2 Line delays&#39; near&nbsp;SODO"
+            ),
+            description: LocalizedStringValue(
+                lang: "en",
+                value: """
+                <p>1 Line &amp; 2 Line delays' near SODO.</p>
+                <p>Trains are single-tracking through downtown Seattle:</p>
+                <ul>
+                  <li>Expect 10&ndash;12 min headways</li>
+                  <li>Use northbound platform at Pioneer Square</li>
+                </ul>
+                <p>More info: https://www.soundtransit.org/ride-with-us/service-alerts/link-delay</p>
+                """
+            ),
+            reason: "UNKNOWN_CAUSE",
+            consequences: [.init(condition: "SIGNIFICANT_DELAYS")]
+        )
+
+        XCTAssertEqual(alert.cleanTitle, "1 Line & 2 Line delays' near SODO")
+        XCTAssertNil(alert.formattedReason, "Placeholder UNKNOWN_CAUSE should never surface in the UI")
+        XCTAssertEqual(alert.formattedEffect, "Delays")
+        XCTAssertEqual(alert.metadataTagText, "Delays")
+        XCTAssertEqual(alert.affectedLines, [.line1, .line2])
+        XCTAssertEqual(
+            alert.resolvedURL?.absoluteString,
+            "https://www.soundtransit.org/ride-with-us/service-alerts/link-delay"
+        )
+        XCTAssertEqual(alert.linkLabelText, "More info on Sound Transit")
+        XCTAssertEqual(
+            alert.bodyBlocks,
+            [
+                .paragraph("Trains are single-tracking through downtown Seattle:"),
+                .bullet("Expect 10–12 min headways"),
+                .bullet("Use northbound platform at Pioneer Square"),
+            ]
+        )
+    }
+
+    func testTransitAlertPromotesHeadlineWhenSummaryMissingAndHumanizesCodes() throws {
+        let facilityAlert = TransitAlert(
+            id: "40_elevator_1",
+            summary: nil,
+            description: LocalizedStringValue(
+                value: "Westlake Station elevator out of service\n\nUse the Pine St entrance elevator near Macy&#39;s."
+            ),
+            reason: "TECHNICAL_PROBLEM"
+        )
+
+        XCTAssertEqual(facilityAlert.cleanTitle, "Westlake Station elevator out of service")
+        XCTAssertEqual(facilityAlert.cleanDescription, "Use the Pine St entrance elevator near Macy's.")
+        XCTAssertEqual(facilityAlert.category, .facilityNotice)
+        XCTAssertEqual(facilityAlert.formattedReason, "Equipment issue")
+
+        XCTAssertNil(TransitAlert.humanizeCode("OTHER_CAUSE"))
+        XCTAssertNil(TransitAlert.humanizeCode(""))
+        XCTAssertEqual(TransitAlert.humanizeCode("heavySnowFall"), "Snow / weather")
+        XCTAssertEqual(TransitAlert.humanizeCode("POLICE_ACTIVITY"), "Police activity")
+        XCTAssertEqual(TransitAlert.humanizeCode("trackInspection"), "Track inspection")
+
+        // Identical summary and description should collapse cleanDescription to nil (no empty disclosure)
+        let identicalAlert = TransitAlert(
+            id: "40_holiday",
+            summary: LocalizedStringValue(value: "Trains operating on a Sunday holiday schedule."),
+            description: LocalizedStringValue(value: "Trains operating on a Sunday holiday schedule"),
+            reason: "HOLIDAY"
+        )
+        XCTAssertNil(identicalAlert.cleanDescription)
+        XCTAssertFalse(identicalAlert.hasAdditionalDetails)
+        XCTAssertEqual(identicalAlert.category, .scheduleAdvisory)
+    }
+
+    func testTransitAPIFiltersExpiredAndBusAlertsMergesDuplicatesAndSortsByPriority() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        let nowDate = Date()
+        let nowMs = Int64(nowDate.timeIntervalSince1970 * 1_000)
+
+        MockURLProtocol.requestHandler = { _ in
+            let response = HTTPURLResponse(
+                url: URL(string: "https://example.com/get_arrivals")!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: nil
+            )!
+            let data = """
+            {
+              "data": {
+                "entry": {
+                  "situationIds": [],
+                  "arrivalsAndDepartures": [
+                    {
+                      "routeShortName": "1 Line",
+                      "tripHeadsign": "Lynnwood City Center",
+                      "scheduledArrivalTime": \(nowMs + 240000),
+                      "predictedArrivalTime": \(nowMs + 240000),
+                      "status": "default",
+                      "situationIds": ["alert_delay_nb"]
+                    }
+                  ]
+                },
+                "references": {
+                  "routes": [
+                    { "id": "40_100479", "shortName": "1 Line" },
+                    { "id": "40_2LINE", "shortName": "2 Line" },
+                    { "id": "40_100236", "shortName": "550" }
+                  ],
+                  "situations": [
+                    {
+                      "id": "alert_elevator",
+                      "summary": { "value": "Westlake Mezzanine escalator out of service" },
+                      "reason": "MAINTENANCE"
+                    },
+                    {
+                      "id": "alert_delay_nb",
+                      "summary": { "value": "Trains delayed up to 12 minutes due to signal issue" },
+                      "description": { "value": "Trains delayed up to 12 minutes due to signal issue.<br/>Crews are on site." },
+                      "reason": "SIGNAL_PROBLEM",
+                      "allAffects": [{ "routeId": "40_100479" }],
+                      "activeWindows": [{ "from": \(nowMs - 3600000), "to": \(nowMs + 3600000) }]
+                    },
+                    {
+                      "id": "alert_delay_sb_dup",
+                      "summary": { "value": "Trains delayed up to 12 minutes due to signal issue" },
+                      "description": { "value": "Crews are on site." },
+                      "reason": "SIGNAL_PROBLEM",
+                      "allAffects": [{ "routeId": "40_2LINE" }]
+                    },
+                    {
+                      "id": "alert_bus_only",
+                      "summary": { "value": "Route 550 rerouted off Bellevue Way" },
+                      "allAffects": [{ "routeId": "40_100236" }]
+                    },
+                    {
+                      "id": "alert_expired",
+                      "summary": { "value": "Yesterday's track closure" },
+                      "activeWindows": [{ "from": \(nowMs - 86400000), "to": \(nowMs - 3600000) }]
+                    }
+                  ]
+                }
+              }
+            }
+            """.data(using: .utf8)!
+            return (response, data)
+        }
+
+        let api = TransitAPI(
+            session: session,
+            configuration: TransitAPI.Configuration(proxyBaseURL: "https://example.com/get_arrivals", directAPIKey: nil)
+        )
+
+        let (_, alerts) = try await api.fetchArrivalsAndAlerts(stopID: "40_1121", method: .allRail)
+
+        // Bus-only (550) and expired alerts are excluded; duplicate NB/SB delay alerts merge; delay sorts ahead of escalator notice.
+        XCTAssertEqual(alerts.count, 2)
+        XCTAssertEqual(alerts[0].cleanTitle, "Trains delayed up to 12 minutes due to signal issue")
+        XCTAssertEqual(alerts[0].cleanDescription, "Crews are on site.")
+        XCTAssertEqual(alerts[0].affectedLines, [.line1, .line2])
+        XCTAssertEqual(alerts[1].cleanTitle, "Westlake Mezzanine escalator out of service")
+        XCTAssertEqual(alerts[1].category, .facilityNotice)
+    }
+
+    // MARK: - Feedback, Shake/Screenshot Banner & Watched Train Arrival Accuracy Tests
+
+    @MainActor
+    func testFeedbackServiceEnvironmentDefaultsCooldownAndPayloadSerialization() async throws {
+        let suiteName = "SoundlyFeedbackTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        defaults.set("Capitol Hill", forKey: SharedStore.selectedStationIDKey)
+        defaults.set("Capitol Hill", forKey: SharedStore.selectedStopNameKey)
+        defaults.set(TransitMethod.line1.rawValue, forKey: SharedStore.selectedTransitMethodKey)
+
+        var capturedPayloads: [FeedbackSubmissionPayload] = []
+        let testFlightService = FeedbackService(
+            defaults: defaults,
+            environment: .testFlight,
+            observeSystemEvents: false,
+            submitHandler: { payload in
+                capturedPayloads.append(payload)
+            }
+        )
+        let appStoreService = FeedbackService(
+            defaults: defaults,
+            environment: .appStore,
+            observeSystemEvents: false
+        )
+
+        // Shake & screenshot prompt defaults ON in TestFlight/Debug and OFF in App Store
+        XCTAssertTrue(testFlightService.isShakeAndScreenshotPromptEnabled)
+        XCTAssertFalse(appStoreService.isShakeAndScreenshotPromptEnabled)
+
+        let baseNow = Date(timeIntervalSince1970: 1_790_000_000)
+        testFlightService.handleCaptureTrigger(entryPoint: .shakeBanner, now: baseNow, autoDismiss: false)
+        XCTAssertEqual(testFlightService.activeCaptureBannerEntryPoint, .shakeBanner)
+
+        // Cooldown suppresses back-to-back shake/screenshot triggers within 12s
+        testFlightService.dismissCaptureBanner()
+        testFlightService.handleCaptureTrigger(
+            entryPoint: .screenshotBanner,
+            now: baseNow.addingTimeInterval(4),
+            autoDismiss: false
+        )
+        XCTAssertNil(testFlightService.activeCaptureBannerEntryPoint)
+
+        // After cooldown expires, screenshot trigger displays banner, and opening sheet clears banner
+        testFlightService.handleCaptureTrigger(
+            entryPoint: .screenshotBanner,
+            now: baseNow.addingTimeInterval(15),
+            autoDismiss: false
+        )
+        XCTAssertEqual(testFlightService.activeCaptureBannerEntryPoint, .screenshotBanner)
+
+        testFlightService.presentFeedbackSheet(category: .bug, entryPoint: .screenshotBanner)
+        XCTAssertNil(testFlightService.activeCaptureBannerEntryPoint)
+        XCTAssertEqual(testFlightService.presentedDraft?.entryPoint, .screenshotBanner)
+
+        // Manual bug report requires a non-empty message
+        do {
+            try await testFlightService.submit(
+                uid: "uid_tester_1",
+                category: .bug,
+                topic: "Widget Sync",
+                message: "   ",
+                entryPoint: .settingsCard,
+                includeDiagnostics: true,
+                isPro: true
+            )
+            XCTFail("Expected emptyMessage error for manual bug report")
+        } catch let error as FeedbackSubmissionError {
+            XCTAssertEqual(error, .emptyMessage)
+        }
+
+        // Valid submission with diagnostics attaches privacy-safe context and matches Firestore schema keys
+        testFlightService.recordApiStaleFallback(reason: "HTTP 504")
+        try await testFlightService.submit(
+            uid: "uid_tester_1",
+            category: .bug,
+            topic: "Widget Sync",
+            message: "Home Screen widget lagged behind app.",
+            entryPoint: .settingsCard,
+            includeDiagnostics: true,
+            isPro: true
+        )
+        XCTAssertEqual(capturedPayloads.count, 1)
+
+        let firstFields = capturedPayloads[0].toFirestoreFields(createdAtValue: "SERVER_TS")
+        XCTAssertEqual(firstFields["uid"] as? String, "uid_tester_1")
+        XCTAssertEqual(firstFields["category"] as? String, "bug")
+        XCTAssertEqual(firstFields["environment"] as? String, "testflight")
+        XCTAssertEqual(firstFields["includeDiagnostics"] as? Bool, true)
+        let diagMap = try XCTUnwrap(firstFields["diagnostics"] as? [String: Any])
+        XCTAssertEqual(diagMap["isPro"] as? Bool, true)
+        XCTAssertEqual(diagMap["selectedStationName"] as? String, "Capitol Hill")
+        XCTAssertEqual(diagMap["transitFilter"] as? String, "1 Line")
+        XCTAssertEqual(diagMap["lastApiStatus"] as? String, "stale_fallback: HTTP 504")
+
+        // When includeDiagnostics is false, diagnostics map must be omitted completely
+        try await testFlightService.submit(
+            uid: "uid_tester_1",
+            category: .feature,
+            topic: "Widget Style",
+            message: "Add compact 2-row widget option.",
+            entryPoint: .settingsCard,
+            includeDiagnostics: false,
+            isPro: false
+        )
+        let secondFields = capturedPayloads[1].toFirestoreFields(createdAtValue: "SERVER_TS")
+        XCTAssertEqual(secondFields["includeDiagnostics"] as? Bool, false)
+        XCTAssertNil(secondFields["diagnostics"])
+    }
+
+    @MainActor
+    func testWatchedTrainArrivalAccuracyPromptLifecycleDeduplicationAndBackgroundPersistence() async throws {
+        let suiteName = "SoundlyWatchFeedbackTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = TripWatchStore(
+            performSystemSideEffects: false,
+            defaults: defaults,
+            persistArrivalFeedbackState: true
+        )
+
+        let startNow = Date.now
+        let arrivalDate = startNow.addingTimeInterval(6 * 60)
+        let arrivalMs = Int64(arrivalDate.timeIntervalSince1970 * 1_000)
+
+        // 1. Train initially approaching Capitol Hill Station (currently upstream at Westlake Station)
+        let approachingTrain = Arrival(
+            tripID: "trip-accuracy-101",
+            routeShortName: "1 Line",
+            tripHeadsign: "Lynnwood City Center",
+            stopID: "40_99603",
+            vehicleID: "214",
+            numberOfStopsAway: 1,
+            scheduledArrivalTimeMs: arrivalMs - 30_000,
+            predictedArrivalTimeMs: arrivalMs,
+            status: "On time",
+            tripStatus: TripStatus(
+                activeTripID: "trip-accuracy-101",
+                closestStopID: "40_1121",
+                nextStopID: "40_99603",
+                phase: "IN_PROGRESS"
+            )
+        )
+        XCTAssertFalse(approachingTrain.isShowingBoarding(atStationNamed: "Capitol Hill Station", now: startNow))
+
+        store.toggleHomeWatch(arrival: approachingTrain, stationName: "Capitol Hill Station", isPro: true)
+        XCTAssertNotNil(store.activeWatch)
+        XCTAssertNil(store.activeWatch?.boardingObservedAt)
+        XCTAssertNil(store.pendingArrivalFeedback)
+
+        // 2. Even AFTER predicted `arrivalDate` passes, if train is STILL in transit (or boarding at upstream Westlake),
+        // it must NEVER prompt before showing 'Boarding' at Capitol Hill Station!
+        let delayedPastEtaNow = arrivalDate.addingTimeInterval(45)
+        let upstreamBoardingTrain = Arrival(
+            tripID: "trip-accuracy-101",
+            routeShortName: "1 Line",
+            tripHeadsign: "Lynnwood City Center",
+            stopID: "40_99603",
+            vehicleID: "214",
+            numberOfStopsAway: 1,
+            scheduledArrivalTimeMs: arrivalMs - 30_000,
+            predictedArrivalTimeMs: arrivalMs + 60_000,
+            status: "Delayed",
+            tripStatus: TripStatus(
+                activeTripID: "trip-accuracy-101",
+                closestStopID: "40_1121",
+                nextStopID: "40_1121",
+                phase: "STOPPED_AT"
+            )
+        )
+        XCTAssertTrue(upstreamBoardingTrain.isShowingBoarding(atStationNamed: "Westlake Station", now: delayedPastEtaNow))
+        XCTAssertFalse(upstreamBoardingTrain.isShowingBoarding(atStationNamed: "Capitol Hill Station", now: delayedPastEtaNow))
+
+        store.reconcileHome(
+            arrivals: [upstreamBoardingTrain],
+            stationName: "Capitol Hill Station",
+            selectedMethod: .line1,
+            isPro: true,
+            now: delayedPastEtaNow
+        )
+        store.evaluateArrivalPromptIfArrived(now: delayedPastEtaNow)
+        XCTAssertNil(store.activeWatch?.boardingObservedAt)
+        XCTAssertNil(store.pendingArrivalFeedback)
+
+        // 3. Manual cancellation before showing 'Boarding' at Capitol Hill clears snapshot and never prompts
+        store.cancelActiveWatch()
+        store.evaluateArrivalPromptIfArrived(now: delayedPastEtaNow.addingTimeInterval(60))
+        XCTAssertNil(store.pendingArrivalFeedback)
+
+        // 4. Re-watch train; now train physically arrives and shows "Boarding at Capitol Hill Station"
+        store.toggleHomeWatch(arrival: approachingTrain, stationName: "Capitol Hill Station", isPro: true)
+        let boardingStartNow = arrivalDate.addingTimeInterval(65)
+        let boardingStartMs = Int64(boardingStartNow.timeIntervalSince1970 * 1_000)
+        let boardingAtTargetTrain = Arrival(
+            tripID: "trip-accuracy-101",
+            routeShortName: "1 Line",
+            tripHeadsign: "Lynnwood City Center",
+            stopID: "40_99603",
+            vehicleID: "214",
+            numberOfStopsAway: 0,
+            scheduledArrivalTimeMs: arrivalMs - 30_000,
+            predictedArrivalTimeMs: boardingStartMs,
+            predictedDepartureTimeMs: boardingStartMs + 25_000,
+            status: "Arriving",
+            tripStatus: TripStatus(
+                activeTripID: "trip-accuracy-101",
+                closestStopID: "40_99603",
+                nextStopID: "40_99603",
+                lastUpdateTimeMs: boardingStartMs,
+                lastLocationUpdateTimeMs: boardingStartMs,
+                lastKnownLocation: .init(lat: 47.619621, lon: -122.320038),
+                phase: "STOPPED_AT"
+            )
+        )
+        XCTAssertTrue(boardingAtTargetTrain.isShowingBoarding(atStationNamed: "Capitol Hill Station", now: boardingStartNow))
+
+        // At T = 0s of showing 'Boarding', boardingObservedAt is recorded, and prompt waits until AFTER boarding
+        store.reconcileHome(
+            arrivals: [boardingAtTargetTrain],
+            stationName: "Capitol Hill Station",
+            selectedMethod: .line1,
+            isPro: true,
+            now: boardingStartNow
+        )
+        XCTAssertNotNil(store.activeWatch?.boardingObservedAt)
+        XCTAssertNil(store.pendingArrivalFeedback)
+
+        // 5. Once train finishes 'Boarding' at Capitol Hill and departs the board, prompt triggers immediately!
+        let departedNow = boardingStartNow.addingTimeInterval(18)
+        store.reconcileHome(
+            arrivals: [],
+            stationName: "Capitol Hill Station",
+            selectedMethod: .line1,
+            isPro: true,
+            now: departedNow
+        )
+
+        let prompt = try XCTUnwrap(store.pendingArrivalFeedback)
+        XCTAssertEqual(prompt.displayStationName, "Capitol Hill Station")
+        XCTAssertEqual(prompt.lineLabel, "1 Line")
+        XCTAssertEqual(prompt.tripID, "trip-accuracy-101")
+        XCTAssertTrue(prompt.isRealtimePredicted)
+
+        store.markArrivalFeedbackSubmitted(rating: .late, autoDismissAfterSeconds: nil)
+        XCTAssertEqual(store.submittedArrivalFeedbackRating, .late)
+        store.dismissArrivalFeedbackPrompt()
+        XCTAssertNil(store.pendingArrivalFeedback)
+
+        // Same watched train never re-prompts after dismissal/submission
+        store.evaluateArrivalPromptIfArrived(now: departedNow.addingTimeInterval(30))
+        XCTAssertNil(store.pendingArrivalFeedback)
+
+        // 6. Saved Route watch: relaunching app WITHOUT observing 'Boarding' must NOT prompt;
+        // relaunching AFTER observing 'Boarding' at Bellevue Downtown DOES prompt!
+        let bellevuePair = try XCTUnwrap(TransitStation.stationPair(id: "Bellevue Downtown"))
+        let bellevueStop = bellevuePair.northboundStop
+        let route = SavedRoute(
+            id: "route-commute",
+            name: "Eastside Commute",
+            transitMethod: .line2,
+            originStationID: "Bellevue Downtown",
+            destinationStationID: "Redmond Technology"
+        )
+        let secondArrivalDate = startNow.addingTimeInterval(12 * 60)
+        let secondMs = Int64(secondArrivalDate.timeIntervalSince1970 * 1_000)
+        let unboardedRouteTrain = Arrival(
+            tripID: "trip-line2-505",
+            routeShortName: "2 Line",
+            tripHeadsign: "Downtown Redmond",
+            stopID: bellevueStop.stopID,
+            numberOfStopsAway: 2,
+            scheduledArrivalTimeMs: secondMs,
+            predictedArrivalTimeMs: secondMs,
+            status: "On time",
+            tripStatus: TripStatus(
+                activeTripID: "trip-line2-505",
+                closestStopID: "40_1121",
+                nextStopID: bellevueStop.stopID,
+                phase: "IN_PROGRESS"
+            )
+        )
+
+        store.toggleSavedRouteWatch(arrival: unboardedRouteTrain, route: route, rideMinutes: 9, isPro: true)
+
+        // Simulate app relaunch 3 min past ETA when 'Boarding' was NEVER observed -> must NOT prompt
+        let unboardedRelaunchStore = TripWatchStore(
+            performSystemSideEffects: false,
+            defaults: defaults,
+            persistArrivalFeedbackState: true
+        )
+        unboardedRelaunchStore.evaluateArrivalPromptIfArrived(now: secondArrivalDate.addingTimeInterval(3 * 60))
+        XCTAssertNil(unboardedRelaunchStore.pendingArrivalFeedback)
+
+        // Now LiveActivity / SavedRoute telemetry observes 'Boarding' at Bellevue Downtown before backgrounding
+        let bellevueBoardingTrain = Arrival(
+            tripID: "trip-line2-505",
+            routeShortName: "2 Line",
+            tripHeadsign: "Downtown Redmond",
+            stopID: bellevueStop.stopID,
+            numberOfStopsAway: 0,
+            scheduledArrivalTimeMs: secondMs,
+            predictedArrivalTimeMs: secondMs,
+            predictedDepartureTimeMs: secondMs + 25_000,
+            status: "Arriving",
+            tripStatus: TripStatus(
+                activeTripID: "trip-line2-505",
+                closestStopID: bellevueStop.stopID,
+                nextStopID: bellevueStop.stopID,
+                lastUpdateTimeMs: secondMs,
+                phase: "STOPPED_AT"
+            )
+        )
+        XCTAssertTrue(bellevueBoardingTrain.isShowingBoarding(atStationNamed: "Bellevue Downtown", now: secondArrivalDate))
+        store.ingestLiveTelemetry(arrival: bellevueBoardingTrain, stationName: "Bellevue Downtown", now: secondArrivalDate)
+        XCTAssertNotNil(store.activeWatch?.boardingObservedAt)
+
+        // Simulate fresh app launch 2 minutes after boarding completed
+        let relaunchedAfterBoardingStore = TripWatchStore(
+            performSystemSideEffects: false,
+            defaults: defaults,
+            persistArrivalFeedbackState: true
+        )
+        relaunchedAfterBoardingStore.evaluateArrivalPromptIfArrived(
+            now: secondArrivalDate.addingTimeInterval(2 * 60)
+        )
+
+        let restoredPrompt = try XCTUnwrap(relaunchedAfterBoardingStore.pendingArrivalFeedback)
+        XCTAssertEqual(restoredPrompt.displayStationName, "Bellevue Downtown")
+        XCTAssertEqual(restoredPrompt.lineLabel, "2 Line")
+        XCTAssertEqual(restoredPrompt.tripID, "trip-line2-505")
     }
 }
 

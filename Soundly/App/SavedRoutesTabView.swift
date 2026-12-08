@@ -626,7 +626,7 @@ private struct SavedRouteEditorView: View {
     }
 
     var body: some View {
-        ScrollView {
+        ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 22) {
                 routePreviewHeroCard
 
@@ -1200,7 +1200,7 @@ private struct RouteStationSelectionSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 14) {
                     SlidingLiquidGlassPicker(
                         items: linePickerItems,

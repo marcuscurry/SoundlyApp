@@ -22,6 +22,7 @@ struct Arrival: Identifiable, Codable, Hashable {
     let predictedDepartureTimeMs: Int64?
     let status: String
     let tripStatus: TripStatus?
+    let situationIDs: [String]?
 
     init(
         tripID: String? = nil,
@@ -36,7 +37,8 @@ struct Arrival: Identifiable, Codable, Hashable {
         scheduledDepartureTimeMs: Int64? = nil,
         predictedDepartureTimeMs: Int64? = nil,
         status: String,
-        tripStatus: TripStatus? = nil
+        tripStatus: TripStatus? = nil,
+        situationIDs: [String]? = nil
     ) {
         self.tripID = tripID
         self.routeShortName = routeShortName
@@ -51,6 +53,7 @@ struct Arrival: Identifiable, Codable, Hashable {
         self.predictedDepartureTimeMs = predictedDepartureTimeMs
         self.status = status
         self.tripStatus = tripStatus
+        self.situationIDs = situationIDs
     }
 
     enum CodingKeys: String, CodingKey {
@@ -67,6 +70,7 @@ struct Arrival: Identifiable, Codable, Hashable {
         case predictedDepartureTimeMs = "predictedDepartureTime"
         case status
         case tripStatus
+        case situationIDs = "situationIds"
     }
 
     var id: String {
@@ -596,6 +600,23 @@ struct Arrival: Identifiable, Codable, Hashable {
         }
 
         return nil
+    }
+
+    /// Returns `true` strictly when live telemetry resolves this train's position to `'Boarding'` at `targetStationName`
+    /// (matching the `"Boarding at <Station>"` status shown on Home and Lock Screen / Dynamic Island).
+    func isShowingBoarding(atStationNamed targetStationName: String, now: Date = .now) -> Bool {
+        let trimmedTarget = targetStationName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTarget.isEmpty else { return false }
+
+        let canonicalTargetName = TransitStation.stationPair(id: trimmedTarget)?.name ?? trimmedTarget
+        let compactTarget = TransitActivityAttributes.compactStationTitle(canonicalTargetName)
+
+        guard case .boarding(let boardingStationName) = resolvedTrainPosition(now: now) else {
+            return false
+        }
+
+        return boardingStationName == canonicalTargetName
+            || TransitActivityAttributes.compactStationTitle(boardingStationName) == compactTarget
     }
 
     nonisolated var routeDirection: RouteDirection {

@@ -64,6 +64,21 @@ enum AppAnalytics {
         ])
     }
 
+    static func logFeedbackSubmitted(
+        category: String,
+        entryPoint: String,
+        accuracyRating: String? = nil
+    ) {
+        var params: [String: Any] = [
+            "category": category,
+            "entry_point": entryPoint,
+        ]
+        if let accuracyRating {
+            params["accuracy_rating"] = accuracyRating
+        }
+        log("feedback_submitted", parameters: params)
+    }
+
     private static func log(_ name: String, parameters: [String: Any]) {
         #if canImport(FirebaseAnalytics)
         Analytics.logEvent(name, parameters: parameters)

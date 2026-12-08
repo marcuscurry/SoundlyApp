@@ -2,11 +2,12 @@ import Foundation
 import Observation
 
 enum SoundlyGuideTip: String, CaseIterable, Identifiable, Sendable {
-    // Guided First-Time Walkthrough Steps (1 through 4)
+    // Guided First-Time Walkthrough Steps (1 through 5)
     case homePickStation = "home_pick_station"
     case homeQuickSwitchAndScroll = "home_quick_switch_and_scroll"
     case homeSwipeToWatch = "home_swipe_to_watch"
     case savedRoutesMapAndSwap = "saved_routes_map_and_swap"
+    case homeFeedbackAndReporting = "home_feedback_and_reporting"
 
     // Soundly Pro Contextual Follow-Up Guides
     case proLiveActivityPinned = "pro_live_activity_pinned"
@@ -21,6 +22,7 @@ enum SoundlyGuideTip: String, CaseIterable, Identifiable, Sendable {
             .homeQuickSwitchAndScroll,
             .homeSwipeToWatch,
             .savedRoutesMapAndSwap,
+            .homeFeedbackAndReporting,
         ]
     }
 
@@ -42,12 +44,14 @@ enum SoundlyGuideTip: String, CaseIterable, Identifiable, Sendable {
             return 3
         case .savedRoutesMapAndSwap:
             return 4
+        case .homeFeedbackAndReporting:
+            return 5
         case .proLiveActivityPinned, .proWidgetHomeScreenSetup, .proRoutesAndRideStats:
             return nil
         }
     }
 
-    nonisolated static let totalGuidedSteps: Int = 4
+    nonisolated static let totalGuidedSteps: Int = 5
 
     nonisolated var guidedStepLabel: String? {
         guard let step = guidedStepNumber else { return nil }
@@ -124,18 +128,29 @@ final class OnboardingTipStore {
         isPro: Bool,
         hasActiveWatch: Bool
     ) -> SoundlyGuideTip? {
-        if !hasSelectedStation {
-            return isDismissed(.homePickStation) ? nil : .homePickStation
-        }
+        let arePriorGuidedStepsDismissed =
+            isDismissed(.homePickStation) &&
+            isDismissed(.homeQuickSwitchAndScroll) &&
+            isDismissed(.homeSwipeToWatch) &&
+            isDismissed(.savedRoutesMapAndSwap)
 
-        // Auto-complete Step 1 once a station is already selected so Step 2 takes over cleanly.
-        if !isDismissed(.homePickStation) {
-            // Do not mutate inside pure getter; treat Step 2 as the active step when station is selected.
+        if !hasSelectedStation {
+            if !isDismissed(.homePickStation) {
+                return .homePickStation
+            }
+            if arePriorGuidedStepsDismissed && !isDismissed(.homeFeedbackAndReporting) {
+                return .homeFeedbackAndReporting
+            }
+            return nil
         }
 
         // If a Pro rider just started a Live Activity watch for the first time, confirm Dynamic Island immediately.
         if isPro && hasActiveWatch && !isDismissed(.proLiveActivityPinned) {
             return .proLiveActivityPinned
+        }
+
+        if !isDismissed(.homePickStation) {
+            return .homePickStation
         }
 
         if !isDismissed(.homeQuickSwitchAndScroll) {
@@ -145,6 +160,10 @@ final class OnboardingTipStore {
         // In guided mode, Step 3 appears right after Step 2 (or once `isSwipeReady` is true when arrivals exist).
         if hasArrivals && isSwipeReady && !isDismissed(.homeSwipeToWatch) {
             return .homeSwipeToWatch
+        }
+
+        if arePriorGuidedStepsDismissed && !isDismissed(.homeFeedbackAndReporting) {
+            return .homeFeedbackAndReporting
         }
 
         return nil
@@ -202,7 +221,15 @@ final class OnboardingTipStore {
                 pendingTourNavigation = .switchToSavedRoutesTab
             }
         case .savedRoutesMapAndSwap:
+            dismiss(.homePickStation)
+            dismiss(.homeQuickSwitchAndScroll)
+            dismiss(.homeSwipeToWatch)
             dismiss(.savedRoutesMapAndSwap)
+            if !isDismissed(.homeFeedbackAndReporting) {
+                pendingTourNavigation = .switchToHomeTab
+            }
+        case .homeFeedbackAndReporting:
+            dismiss(.homeFeedbackAndReporting)
         case .proLiveActivityPinned, .proWidgetHomeScreenSetup, .proRoutesAndRideStats:
             dismiss(tip)
         }

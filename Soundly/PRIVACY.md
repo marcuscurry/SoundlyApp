@@ -1,6 +1,6 @@
 # Soundly Privacy Policy
 
-Last updated: November 24, 2026
+Last updated: December 8, 2026
 
 Soundly is a Seattle-area Link light rail transit app backed by Google Cloud / Firebase.
 
@@ -18,9 +18,10 @@ Soundly is a Seattle-area Link light rail transit app backed by Google Cloud / F
 - Soundly does not send precise device coordinates to the transit proxy.
 - Soundly does not use third-party advertising or cross-app tracking.
 
-## Analytics And Crash Reporting
+## Analytics, Crash Reporting & Optional Feedback
 
-Soundly uses Firebase Analytics and Firebase Crashlytics for aggregate reliability and product diagnostics without cross-app tracking.
+- Soundly uses Firebase Analytics and Firebase Crashlytics for aggregate reliability and product diagnostics without cross-app tracking.
+- If you submit an in-app bug report, feature idea, or watched-train arrival accuracy rating, your feedback and optional privacy-safe app diagnostics (app version, iOS version, active station/line filter, and transit feed status—never GPS coordinates or Ride Stats logs) are stored in Cloud Firestore under your user ID to improve service reliability.
 
 ## Contact
 

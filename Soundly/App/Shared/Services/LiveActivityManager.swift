@@ -7,6 +7,8 @@ final class LiveActivityManager {
 
     /// Invoked on MainActor when the tracked Live Activity auto-ends after arrival or is swiped away on the Lock Screen.
     var onActivityEndedNaturally: (() -> Void)?
+    /// Invoked on MainActor whenever the 12-second Live Activity telemetry poller receives a fresh matched `Arrival`.
+    var onTrackedTrainTelemetryUpdated: ((_ arrival: Arrival, _ stationName: String, _ now: Date) -> Void)?
 
     private var activePollingTask: Task<Void, Never>?
 
@@ -232,6 +234,7 @@ final class LiveActivityManager {
                    direction: targetDirection
                ) {
                 let now = Date.now
+                onTrackedTrainTelemetryUpdated?(matched, stationName, now)
                 let stabilized = Self.stabilizedWatchTiming(
                     for: matched,
                     previousArrivalDate: activity.content.state.arrivalDate,

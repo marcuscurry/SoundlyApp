@@ -1,6 +1,6 @@
 # Soundly 1.0 Release Checklist
 
-This checklist maps to `SoundlyVault/production-readiness-breakdown.md`.
+This checklist maps to `../SoundlyVault/production-readiness-breakdown.md`.
 
 ## Engineering Gate
 
@@ -35,7 +35,7 @@ This checklist maps to `SoundlyVault/production-readiness-breakdown.md`.
 - [ ] Privacy policy is published at the App Store privacy URL.
 - [ ] App Privacy labels match the implementation.
 - [ ] Location usage string accurately describes nearby-station behavior.
-- [ ] Review notes explain location use, widget behavior, no-login flow, and OneBusAway data source.
+- [ ] Review notes explain location use, widget behavior, sign-in options (Apple/Google/email) with a demo account, Soundly Pro IAP, and OneBusAway data source.
 
 ## Operations Gate
 
@@ -43,3 +43,12 @@ This checklist maps to `SoundlyVault/production-readiness-breakdown.md`.
 - [ ] Proxy logs show successful requests, cache hits, and upstream failures.
 - [ ] Backend latency and upstream failure monitoring are visible during review.
 - [ ] Hotfix and rollback steps are known before external TestFlight.
+
+## Accounts & Pro Gate
+
+- [ ] Sign in with Apple, Google, and Email/Password work on a release build.
+- [ ] Delete Account removes Firestore data, avatar, and local Ride Stats.
+- [ ] `firestore.rules` and indexes are deployed.
+- [ ] StoreKit products (`monthly`, `annual`, `emerald`) are approved in App Store Connect and Restore Purchases works.
+- [ ] Free-tier downgrade behavior matches `PRO_TIER_PLAN.md` (locked routes, no widget network calls).
+- [ ] Privacy labels cover Firebase Auth, Firestore, Analytics, Crashlytics, and feedback diagnostics.

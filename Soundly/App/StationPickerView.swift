@@ -95,6 +95,7 @@ struct StationPickerView: View {
                 }
             }
         }
+        .scrollIndicators(.hidden)
         .navigationTitle("Locations")
         .toolbar(.visible, for: .navigationBar)
         .searchable(text: $searchText, prompt: "Search stations")

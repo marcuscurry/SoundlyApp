@@ -37,6 +37,7 @@ struct HomeTabView: View {
     let quickStartStations: [TransitStationPair]
     var quickSwitchStations: [TransitStationPair] = []
     let isShowingNearestQuickStart: Bool
+    var locationAuthorizationStatus: CLAuthorizationStatus = .notDetermined
 
     // Task keys tell SwiftUI when to rerun async work.
     let reloadKey: String
@@ -51,27 +52,53 @@ struct HomeTabView: View {
 
     @Environment(SubscriptionManager.self) private var subscriptionManager
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
     private var watchStore = TripWatchStore.shared
     private var tipStore = OnboardingTipStore.shared
     @State private var isAlertsExpanded = false
+    @State private var alertCardGlobalFrame: CGRect = .zero
+    @State private var floatingAlertDismissGlobalFrame: CGRect = .zero
+    @State private var homeContentGlobalTopY: CGFloat = 0
+    @State private var isAlertHeaderScrolledOffscreen = false
     @State private var isProfilePillExpanded = false
     @State private var isShowingStationPicker = false
     @State private var headerDestination: HomeHeaderDestination?
     @State private var isSwipeGuideReady = false
     @State private var swipeGuidePeekOffset: CGFloat = 0
     @State private var hasPlayedSwipePeekAnimation = false
+    @State private var pendingWatchToggleTask: Task<Void, Never>?
+    @State private var pendingAutoSelectNearestStation = false
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 homeTopHeader
 
-                ZStack {
+                ZStack(alignment: .bottom) {
                     // The selectedArrivalStopIDs array is empty until the user chooses a station.
                     if selectedArrivalStopIDs.isEmpty {
                         landingPage
                     } else {
                         arrivalsList
+                    }
+
+                    if isAlertsExpanded && isAlertHeaderScrolledOffscreen && !activeAlerts.isEmpty {
+                        VStack {
+                            floatingServiceAlertClosePill
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.top, 6)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+
+                    floatingHomeWatchGuideOverlay
+
+                    if activeHomeGuideTip == .homeFeedbackAndReporting {
+                        VStack {
+                            floatingHomeFeedbackGuideBubble
+                            Spacer(minLength: 0)
+                        }
+                        .transition(.move(edge: .top).combined(with: .opacity))
                     }
 
                     if isProfilePillExpanded {
@@ -84,7 +111,25 @@ struct HomeTabView: View {
                             }
                     }
                 }
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.frame(in: .global).minY
+                } action: { topY in
+                    homeContentGlobalTopY = topY
+                }
             }
+            .simultaneousGesture(
+                SpatialTapGesture(coordinateSpace: .global)
+                    .onEnded { value in
+                        guard isAlertsExpanded else { return }
+                        if alertCardGlobalFrame != .zero && alertCardGlobalFrame.contains(value.location) {
+                            return
+                        }
+                        if floatingAlertDismissGlobalFrame != .zero && floatingAlertDismissGlobalFrame.contains(value.location) {
+                            return
+                        }
+                        collapseAlertsDropdown()
+                    }
+            )
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(isPresented: $isShowingStationPicker) {
                 StationPickerView()
@@ -129,7 +174,14 @@ struct HomeTabView: View {
                     isShowingStationPicker = true
                 } else if newRequest == .switchToHomeTab {
                     _ = tipStore.consumePendingTourNavigation()
+                    isShowingStationPicker = false
                     headerDestination = nil
+                    hasPlayedSwipePeekAnimation = false
+                }
+            }
+            .onChange(of: isAlertsExpanded) { _, expanded in
+                if !expanded {
+                    isAlertHeaderScrolledOffscreen = false
                 }
             }
             .onAppear {
@@ -137,6 +189,11 @@ struct HomeTabView: View {
                 if tipStore.pendingTourNavigation == .openHomeStationPicker {
                     _ = tipStore.consumePendingTourNavigation()
                     isShowingStationPicker = true
+                } else if tipStore.pendingTourNavigation == .switchToHomeTab {
+                    _ = tipStore.consumePendingTourNavigation()
+                    isShowingStationPicker = false
+                    headerDestination = nil
+                    hasPlayedSwipePeekAnimation = false
                 }
             }
             .task(id: "\(selectedArrivalStopIDs.isEmpty)-\(arrivals.isEmpty)-\(tipStore.isDismissed(.homeQuickSwitchAndScroll))-\(tipStore.isDismissed(.homeSwipeToWatch))") {
@@ -183,6 +240,7 @@ struct HomeTabView: View {
                 Spacer(minLength: 8)
 
                 ExpandingProfilePillMenu(isExpanded: $isProfilePillExpanded) { destination in
+                    tipStore.dismiss(.homeFeedbackAndReporting)
                     headerDestination = destination
                 }
             }
@@ -244,17 +302,78 @@ struct HomeTabView: View {
         }
     }
 
+    private var resolvedNearestDistanceLabel: String? {
+        guard let nearestStation = nearestDetectedStation else { return nil }
+        return nearestStationDistanceMeters.map {
+            NearbyLinePreview.formattedDistanceText(meters: $0)
+        } ?? ((nearbyLinePreview?.isDemoShowcase == false && nearbyLinePreview?.station.id == nearestStation.id)
+            ? nearbyLinePreview?.distanceText
+            : nil)
+    }
+
+    private func handleTapLocationPermissionCard() {
+        HapticFeedback.playImpact(style: .medium)
+        switch locationAuthorizationStatus {
+        case .denied, .restricted:
+            pendingAutoSelectNearestStation = true
+            if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                openURL(settingsURL)
+            }
+        case .notDetermined:
+            pendingAutoSelectNearestStation = true
+            onRequestLocationAuthorization()
+        case .authorizedAlways, .authorizedWhenInUse:
+            pendingAutoSelectNearestStation = true
+            onRequestLocationAuthorization()
+        @unknown default:
+            onRequestLocationAuthorization()
+        }
+    }
+
     private var landingPage: some View {
         // ScrollView lets the landing content fit on small screens.
-        ScrollView {
+        ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 24) {
-                NearbyLineWindowCard(
-                    preview: nearbyLinePreview,
-                    message: nearbyLinePreviewMessage,
-                    onChangeStation: {
-                        isShowingStationPicker = true
+                VStack(alignment: .leading, spacing: 12) {
+                    if let nearestStation = nearestDetectedStation {
+                        NearestStationBannerCard(
+                            mode: .detected(
+                                stationName: nearestStation.name,
+                                distanceLabel: resolvedNearestDistanceLabel,
+                                isSelected: false
+                            ),
+                            action: {
+                                tipStore.dismiss(.homePickStation)
+                                HapticFeedback.playImpact(style: .medium)
+                                onSelectStation(nearestStation)
+                            }
+                        )
+                    } else if locationAuthorizationStatus == .authorizedAlways || locationAuthorizationStatus == .authorizedWhenInUse {
+                        NearestStationBannerCard(
+                            mode: .locating,
+                            action: {
+                                onRequestLocationAuthorization()
+                            }
+                        )
+                    } else {
+                        NearestStationBannerCard(
+                            mode: .needsPermission(
+                                isDenied: locationAuthorizationStatus == .denied || locationAuthorizationStatus == .restricted
+                            ),
+                            action: handleTapLocationPermissionCard
+                        )
                     }
-                )
+
+                    NearbyLineWindowCard(
+                        preview: nearbyLinePreview,
+                        message: (locationAuthorizationStatus == .authorizedAlways || locationAuthorizationStatus == .authorizedWhenInUse)
+                            ? nearbyLinePreviewMessage
+                            : nil,
+                        onChangeStation: {
+                            isShowingStationPicker = true
+                        }
+                    )
+                }
 
                 VStack(alignment: .leading, spacing: 12) {
                     Image(systemName: "point.bottomleft.forward.to.point.topright.scurvepath")
@@ -296,18 +415,18 @@ struct HomeTabView: View {
                         Text("Quick Start")
                             .font(.title3.bold())
                         Spacer()
-                        Text(isShowingNearestQuickStart ? "Nearest station" : "Major hubs")
+                        Text("Major hubs")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
 
-                    ForEach(Array(quickStartStations.enumerated()), id: \.element.id) { index, station in
+                    ForEach(Array(TransitStation.hubStationPairs.enumerated()), id: \.element.id) { index, station in
                         Button {
                             tipStore.dismiss(.homePickStation)
                             onSelectStation(station)
                         } label: {
                             HStack(alignment: .top, spacing: 12) {
-                                Image(systemName: isShowingNearestQuickStart ? "location.fill" : "tram.fill")
+                                Image(systemName: "tram.fill")
                                     .font(.title3)
                                     .foregroundStyle(.tint)
                                     .frame(width: 28)
@@ -316,9 +435,11 @@ struct HomeTabView: View {
                                     Text(station.name)
                                         .font(.headline)
                                         .foregroundStyle(.primary)
+                                        .fixedSize(horizontal: false, vertical: true)
                                     Text(station.directionSummaryText)
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
 
                                 Spacer()
@@ -336,7 +457,7 @@ struct HomeTabView: View {
                         if index == 0 && activeHomeGuideTip == .homePickStation {
                             SoundlyGuideBubble(
                                 title: "Choose Your Station",
-                                message: "Select a Link station for live arrivals in both directions, or browse all stops.",
+                                message: "Pick a station above for live arrivals in both directions, or tap Choose a station to browse every 1 Line and 2 Line stop.",
                                 systemImage: "location.fill",
                                 stepIndex: 1,
                                 totalSteps: SoundlyGuideTip.totalGuidedSteps,
@@ -358,7 +479,22 @@ struct HomeTabView: View {
                     }
                 }
             }
-            .padding()
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 16)
+        }
+        .onChange(of: nearestDetectedStation?.id) { _, newID in
+            guard pendingAutoSelectNearestStation,
+                  selectedArrivalStopIDs.isEmpty,
+                  let newID,
+                  let station = nearestDetectedStation,
+                  station.id == newID else {
+                return
+            }
+            pendingAutoSelectNearestStation = false
+            tipStore.dismiss(.homePickStation)
+            HapticFeedback.playNotification(type: .success)
+            onSelectStation(station)
         }
     }
 
@@ -372,80 +508,23 @@ struct HomeTabView: View {
             List {
                 if let nearestStation = nearestDetectedStation {
                     let isAlreadySelected = selectedStationPair?.id == nearestStation.id
-                    let distanceLabel: String? = nearestStationDistanceMeters.map {
-                        NearbyLinePreview.formattedDistanceText(meters: $0)
-                    } ?? ((nearbyLinePreview?.isDemoShowcase == false && nearbyLinePreview?.station.id == nearestStation.id)
-                        ? nearbyLinePreview?.distanceText
-                        : nil)
 
                     Section {
-                        Button {
-                            guard !isAlreadySelected else { return }
-                            HapticFeedback.playImpact(style: .medium)
-                            onSelectStation(nearestStation)
-                        } label: {
-                            HStack(spacing: 10) {
-                                ZStack {
-                                    Circle()
-                                        .fill(Color.accentColor.opacity(0.15))
-                                        .frame(width: 32, height: 32)
-                                    Image(systemName: "location.fill")
-                                        .font(.caption.weight(.bold))
-                                        .foregroundStyle(.tint)
-                                }
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 5) {
-                                        Text("NEAREST STATION")
-                                            .font(.system(size: 10, weight: .heavy, design: .rounded))
-                                            .foregroundStyle(.secondary)
-                                        if let distanceLabel {
-                                            Text("· \(distanceLabel)")
-                                                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-
-                                    Text(nearestStation.name)
-                                        .font(.subheadline.weight(.bold))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                }
-
-                                Spacer(minLength: 6)
-
-                                if isAlreadySelected {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.caption2.weight(.bold))
-                                        Text("Selected")
-                                            .font(.caption.weight(.semibold))
-                                    }
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(Color.primary.opacity(0.06), in: Capsule())
-                                } else {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "arrow.triangle.2.circlepath")
-                                            .font(.caption2.weight(.bold))
-                                        Text("Select")
-                                            .font(.caption.weight(.bold))
-                                    }
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 11)
-                                    .padding(.vertical, 6)
-                                    .liquidGlassCapsule(tint: .accentColor, interactive: true)
-                                }
+                        NearestStationBannerCard(
+                            mode: .detected(
+                                stationName: nearestStation.name,
+                                distanceLabel: resolvedNearestDistanceLabel,
+                                isSelected: isAlreadySelected
+                            ),
+                            action: {
+                                guard !isAlreadySelected else { return }
+                                HapticFeedback.playImpact(style: .medium)
+                                onSelectStation(nearestStation)
                             }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .liquidGlassCard(cornerRadius: 20)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isAlreadySelected)
+                        )
                         .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                         .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                     }
                 }
 
@@ -466,10 +545,11 @@ struct HomeTabView: View {
                             selectedStopID: selectedStopID,
                             quickSwitchStations: quickSwitchStations,
                             onChangeStation: {
+                                tipStore.dismiss(.homePickStation)
                                 isShowingStationPicker = true
                             },
                             onQuickSelectStation: { station in
-                                tipStore.dismiss(.homeQuickSwitchAndScroll)
+                                tipStore.dismiss(.homePickStation)
                                 HapticFeedback.playNotification(type: .success)
                                 onSelectStation(station)
                             },
@@ -486,10 +566,11 @@ struct HomeTabView: View {
                             message: nearbyLinePreviewMessage,
                             quickSwitchStations: quickSwitchStations,
                             onChangeStation: {
+                                tipStore.dismiss(.homePickStation)
                                 isShowingStationPicker = true
                             },
                             onQuickSelectStation: { station in
-                                tipStore.dismiss(.homeQuickSwitchAndScroll)
+                                tipStore.dismiss(.homePickStation)
                                 HapticFeedback.playNotification(type: .success)
                                 onSelectStation(station)
                             }
@@ -498,15 +579,38 @@ struct HomeTabView: View {
                         .listRowBackground(Color.clear)
                     }
 
-                    if activeHomeGuideTip == .homeQuickSwitchAndScroll {
+                    if activeHomeGuideTip == .homePickStation {
                         SoundlyGuideBubble(
-                            title: "Quick-Switch & Jump to Platform",
-                            message: "Touch and hold Change to switch between recent stations, or tap a direction card to scroll to those arrivals.",
+                            title: "Choose or Switch Stations",
+                            message: "View live arrivals in both directions here, or tap Change anytime to select another 1 Line or 2 Line station.",
+                            systemImage: "mappin.and.ellipse",
+                            stepIndex: 1,
+                            totalSteps: SoundlyGuideTip.totalGuidedSteps,
+                            pointerEdge: .top,
+                            pointerAlignment: .trailing,
+                            actionTitle: "Next",
+                            onSkipTour: {
+                                tipStore.skipFirstTimeGuidedTour()
+                            },
+                            onDismiss: {
+                                tipStore.advanceGuidedTour(
+                                    from: .homePickStation,
+                                    hasSelectedStation: !selectedArrivalStopIDs.isEmpty
+                                )
+                            }
+                        )
+                        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 8, trailing: 16))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    } else if activeHomeGuideTip == .homeQuickSwitchAndScroll {
+                        SoundlyGuideBubble(
+                            title: "Tap a Direction Box",
+                            message: "Tap either direction box above to jump straight to those upcoming arrivals.",
                             systemImage: "hand.tap.fill",
                             stepIndex: 2,
                             totalSteps: SoundlyGuideTip.totalGuidedSteps,
                             pointerEdge: .top,
-                            pointerAlignment: .trailing,
+                            pointerAlignment: .leading,
                             actionTitle: "Next",
                             onSkipTour: {
                                 tipStore.skipFirstTimeGuidedTour()
@@ -522,21 +626,6 @@ struct HomeTabView: View {
                         .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 8, trailing: 16))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
-                    } else if activeHomeGuideTip == .proLiveActivityPinned {
-                        SoundlyGuideBubble(
-                            title: "Pinned to Dynamic Island",
-                            message: "Your live train countdown stays visible on the Lock Screen and Dynamic Island until arrival.",
-                            systemImage: "bell.badge.fill",
-                            tint: Color(red: 0.14, green: 0.62, blue: 0.42),
-                            badgeText: "PRO",
-                            pointerEdge: .none,
-                            onDismiss: {
-                                tipStore.dismiss(.proLiveActivityPinned)
-                            }
-                        )
-                        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 8, trailing: 16))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
                     }
                 }
 
@@ -544,10 +633,35 @@ struct HomeTabView: View {
                 // This custom filter bar mimics the screenshot's top row of rounded text filters.
                 TransitMethodFilterBar(selectedTransitMethodRawValue: $selectedTransitMethodRawValue)
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                    .listRowSeparator(.hidden)
             }
             .listRowBackground(Color.clear)
 
-
+            if !activeAlerts.isEmpty {
+                Section {
+                    ServiceAlertsBannerCard(
+                        alerts: activeAlerts,
+                        isExpanded: $isAlertsExpanded,
+                        onFrameChange: { frame in
+                            alertCardGlobalFrame = frame
+                            if isAlertsExpanded {
+                                isAlertHeaderScrolledOffscreen = frame.minY < (homeContentGlobalTopY + 6)
+                            } else {
+                                isAlertHeaderScrolledOffscreen = false
+                            }
+                        },
+                        onCardDisappear: {
+                            alertCardGlobalFrame = .zero
+                            if isAlertsExpanded {
+                                isAlertHeaderScrolledOffscreen = true
+                            }
+                        }
+                    )
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 6, trailing: 16))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                }
+            }
 
             if let errorMessage {
                 // Error section appears only when there is something useful to tell the user.
@@ -597,54 +711,6 @@ struct HomeTabView: View {
                 }
             }
 
-            if !activeAlerts.isEmpty {
-                Section {
-                    DisclosureGroup(isExpanded: $isAlertsExpanded) {
-                        VStack(alignment: .leading, spacing: 12) {
-                            ForEach(activeAlerts) { alert in
-                                DisclosureGroup {
-                                    Text(alert.descriptionText)
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                        .padding(.vertical, 4)
-                                } label: {
-                                    HStack(alignment: .top, spacing: 8) {
-                                        Image(systemName: alert.isHolidayAlert ? "calendar" : "exclamationmark.triangle.fill")
-                                            .foregroundStyle(alert.isHolidayAlert ? .blue : .orange)
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(alert.summaryText)
-                                                .font(.subheadline)
-                                                .bold()
-                                            if let reason = alert.reason {
-                                                Text("Reason: \(reason.capitalized)")
-                                                    .font(.caption)
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                        }
-                                    }
-                                }
-                                if alert.id != activeAlerts.last?.id {
-                                    Divider()
-                                        .padding(.vertical, 4)
-                                }
-                            }
-                        }
-                        .padding(.top, 8)
-                    } label: {
-                        Label {
-                            Text("Service Alerts (\(activeAlerts.count))")
-                                .font(.headline)
-                                .bold()
-                        } icon: {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                        }
-                    }
-                }
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-            }
-
             Section {
                 EmptyView()
             } header: {
@@ -670,19 +736,84 @@ struct HomeTabView: View {
             .listRowInsets(EdgeInsets())
             }
             .contentMargins(.top, 4, for: .scrollContent)
+            .scrollIndicators(.hidden)
             .scrollContentBackground(.hidden)
             .background(Color.clear)
             .animation(.spring(response: 0.34, dampingFraction: 0.86), value: isShowingNearestQuickStart)
+            .animation(.spring(response: 0.28, dampingFraction: 0.90), value: isAlertsExpanded)
             .refreshable {
                 // Native UIRefreshControl already renders the pull-to-refresh spinner at the top.
                 await onLoadArrivals(false)
             }
             .onChange(of: selectedStationDisplayName) {
+                isAlertsExpanded = false
                 if case .home(let watchedStation, _) = watchStore.activeWatch?.source,
                    watchedStation != selectedStationDisplayName {
                     watchStore.cancelActiveWatch()
                 }
             }
+            .onChange(of: activeAlerts.isEmpty) { _, isEmpty in
+                if isEmpty {
+                    isAlertsExpanded = false
+                }
+            }
+            .onDisappear {
+                pendingWatchToggleTask?.cancel()
+                pendingWatchToggleTask = nil
+            }
+        }
+    }
+
+    private func collapseAlertsDropdown() {
+        guard isAlertsExpanded else { return }
+        HapticFeedback.playImpact(style: .light)
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.90)) {
+            isAlertsExpanded = false
+            isAlertHeaderScrolledOffscreen = false
+        }
+    }
+
+    @ViewBuilder
+    private var floatingServiceAlertClosePill: some View {
+        if let leadAlert = activeAlerts.first {
+            let tint = ServiceAlertsBannerCard.tintColor(for: leadAlert)
+            let label = activeAlerts.count > 1
+                ? "Hide \(activeAlerts.count) Service Alerts"
+                : "Hide Service Alert"
+            Button {
+                collapseAlertsDropdown()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: ServiceAlertsBannerCard.iconName(for: leadAlert))
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(tint)
+                    Text(label)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.primary)
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 10, weight: .heavy))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .liquidGlassCapsule(interactive: true)
+                .overlay {
+                    Capsule()
+                        .strokeBorder(tint.opacity(0.35), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+            }
+            .buttonStyle(.plain)
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .global)
+            } action: { frame in
+                floatingAlertDismissGlobalFrame = frame
+            }
+            .onDisappear {
+                floatingAlertDismissGlobalFrame = .zero
+            }
+            .accessibilityLabel(label)
+            .accessibilityHint("Collapses the expanded service alert dropdown")
         }
     }
 
@@ -752,6 +883,106 @@ struct HomeTabView: View {
     }
 
     @ViewBuilder
+    private var floatingHomeWatchGuideOverlay: some View {
+        if !selectedArrivalStopIDs.isEmpty {
+            if activeHomeGuideTip == .proLiveActivityPinned {
+                SoundlyGuideBubble(
+                    title: "Pinned to Dynamic Island",
+                    message: "Your live train countdown stays visible on the Lock Screen and Dynamic Island until arrival.",
+                    systemImage: "bell.badge.fill",
+                    tint: Color(red: 0.14, green: 0.62, blue: 0.42),
+                    badgeText: "PRO",
+                    pointerEdge: .none,
+                    onDismiss: {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                            tipStore.dismiss(.proLiveActivityPinned)
+                        }
+                    }
+                )
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .task {
+                    try? await Task.sleep(nanoseconds: 4_500_000_000)
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                        tipStore.dismiss(.proLiveActivityPinned)
+                    }
+                }
+            } else if activeHomeGuideTip == .homeSwipeToWatch {
+                SoundlyGuideBubble(
+                    title: "Swipe Left to Watch a Train",
+                    message: subscriptionManager.isPro
+                        ? "Swipe left on any arrival row for a departure alert, live Dynamic Island countdown, and a 1-tap arrival accuracy check."
+                        : "Swipe left on any arrival row to set a departure alert, preview Lock Screen tracking, and rate arrival accuracy when your train arrives.",
+                    systemImage: "bell.and.waves.left.and.right.fill",
+                    stepIndex: 3,
+                    totalSteps: SoundlyGuideTip.totalGuidedSteps,
+                    pointerEdge: .none,
+                    actionTitle: "Next",
+                    onSkipTour: {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                            tipStore.skipFirstTimeGuidedTour()
+                        }
+                    },
+                    onDismiss: {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                            tipStore.advanceGuidedTour(from: .homeSwipeToWatch)
+                        }
+                    }
+                )
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+    }
+
+    private var floatingHomeFeedbackGuideBubble: some View {
+        SoundlyGuideBubble(
+            title: "Feedback & ETA Accuracy",
+            message: "Spotted an off ETA, bug, or have a feature idea? Share it anytime:",
+            systemImage: "bubble.left.and.exclamationmark.bubble.right.fill",
+            highlights: [
+                GuideHighlightItem(
+                    id: "feedback-shake-screenshot",
+                    systemImage: "iphone.radiowaves.left.and.right",
+                    title: "Shake or Screenshot",
+                    detail: "Shake your iPhone or take a screenshot for a quick bug-report banner with station diagnostics."
+                ),
+                GuideHighlightItem(
+                    id: "feedback-arrival-accuracy",
+                    systemImage: "clock.badge.checkmark.fill",
+                    title: "1-Tap Arrival Accuracy",
+                    detail: "When a watched train arrives, rate whether it was On Time, Early, Late, or Didn't Show."
+                ),
+                GuideHighlightItem(
+                    id: "feedback-settings-menu",
+                    systemImage: "gearshape.fill",
+                    title: "Settings → Feedback & Bug Report",
+                    detailText: Text("Open the menu above → ")
+                        + Text("Settings").fontWeight(.semibold)
+                        + Text(" → ")
+                        + Text("Feedback & Bug Report").fontWeight(.semibold)
+                        + Text(" anytime.")
+                ),
+            ],
+            stepIndex: 5,
+            totalSteps: SoundlyGuideTip.totalGuidedSteps,
+            pointerEdge: .top,
+            pointerAlignment: .farTrailing,
+            actionTitle: "Finish",
+            onDismiss: {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                    tipStore.advanceGuidedTour(from: .homeFeedbackAndReporting)
+                }
+            }
+        )
+        .padding(.horizontal, 16)
+        .padding(.top, 2)
+    }
+
+    @ViewBuilder
     private func arrivalSectionView(
         for arrivalSection: ArrivalSection,
         isFirstNonEmptySection: Bool = false
@@ -765,9 +996,9 @@ struct HomeTabView: View {
                     watchStore.isWatchingHomeArrival(arrival, stationName: selectedStationDisplayName)
                 ArrivalManifestRow(
                     arrival: arrival,
-                    isWatching: isWatching
+                    isWatching: isWatching,
+                    peekOffsetX: isFirstRowOfBoard ? swipeGuidePeekOffset : 0
                 )
-                .offset(x: isFirstRowOfBoard ? swipeGuidePeekOffset : 0)
                 .opacity(isShowingStaleArrivals ? 0.6 : 1.0)
                 .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
                 .listRowBackground(Color.clear)
@@ -775,36 +1006,11 @@ struct HomeTabView: View {
                     let actionTitle = isWatching ? "Stop" : (subscriptionManager.isPro ? "Watch" : "Watch (Pro)")
                     let actionIcon = isWatching ? "bell.slash.fill" : (subscriptionManager.isPro ? "bell.badge.fill" : "lock.fill")
                     Button {
-                        tipStore.dismiss(.homeSwipeToWatch)
-                        toggleWatchArrival(arrival)
+                        scheduleWatchToggleAfterSwipeDismiss(for: arrival, currentlyWatching: isWatching)
                     } label: {
                         Label(actionTitle, systemImage: actionIcon)
                     }
                     .tint(isWatching ? .orange : .accentColor)
-                }
-
-                if isFirstRowOfBoard && activeHomeGuideTip == .homeSwipeToWatch {
-                    SoundlyGuideBubble(
-                        title: "Swipe Left to Watch a Train",
-                        message: subscriptionManager.isPro
-                            ? "Swipe left on any arrival row for a departure alert and live Dynamic Island countdown."
-                            : "Swipe left on any arrival row to set a departure alert and preview live Lock Screen tracking.",
-                        systemImage: "bell.and.waves.left.and.right.fill",
-                        stepIndex: 3,
-                        totalSteps: SoundlyGuideTip.totalGuidedSteps,
-                        pointerEdge: .top,
-                        pointerAlignment: .trailing,
-                        actionTitle: "Next",
-                        onSkipTour: {
-                            tipStore.skipFirstTimeGuidedTour()
-                        },
-                        onDismiss: {
-                            tipStore.advanceGuidedTour(from: .homeSwipeToWatch)
-                        }
-                    )
-                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
                 }
             }
         } header: {
@@ -832,18 +1038,45 @@ struct HomeTabView: View {
         }
     }
 
-    private func toggleWatchArrival(_ arrival: Arrival) {
-        guard subscriptionManager.isPro else {
+    /// Waits for UIKit's `UISwipeActionController` to finish collapsing the trailing swipe drawer (~220ms)
+    /// before mutating `@Observable` watch state and rebinding `.swipeActions`, preventing mid-swipe cell jumps.
+    private func scheduleWatchToggleAfterSwipeDismiss(for arrival: Arrival, currentlyWatching: Bool) {
+        if subscriptionManager.isPro {
+            if currentlyWatching {
+                HapticFeedback.playImpact(style: .light)
+            } else {
+                HapticFeedback.playNotification(type: .success)
+            }
+        } else {
             HapticFeedback.playImpact(style: .light)
-            subscriptionManager.presentPaywall(trigger: .liveActivity)
-            return
         }
-        HapticFeedback.playNotification(type: .success)
-        watchStore.toggleHomeWatch(
-            arrival: arrival,
-            stationName: selectedStationDisplayName,
-            isPro: subscriptionManager.isPro
-        )
+
+        pendingWatchToggleTask?.cancel()
+        let stationName = selectedStationDisplayName
+        let isPro = subscriptionManager.isPro
+        pendingWatchToggleTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            guard !Task.isCancelled else { return }
+
+            if !tipStore.isDismissed(.homeSwipeToWatch) {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                    tipStore.dismiss(.homeSwipeToWatch)
+                }
+            }
+
+            guard isPro else {
+                subscriptionManager.presentPaywall(trigger: .liveActivity)
+                return
+            }
+
+            withAnimation(.easeInOut(duration: 0.18)) {
+                watchStore.toggleHomeWatch(
+                    arrival: arrival,
+                    stationName: stationName,
+                    isPro: isPro
+                )
+            }
+        }
     }
 }
 
@@ -941,7 +1174,8 @@ private struct NearbyLineWindowCard: View {
                                 Text(preview.subtitleText)
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                                    .lineLimit(2)
+                                    .minimumScaleFactor(0.85)
                             } else {
                                 Text("Live arrivals by location")
                                     .font(.title2.bold())
@@ -1223,6 +1457,7 @@ private struct ArrivalManifestHeader: View {
 private struct ArrivalManifestRow: View {
     let arrival: Arrival
     let isWatching: Bool
+    var peekOffsetX: CGFloat = 0
 
     private var cleanedStatusSubtitle: String? {
         if let locationText = arrival.estimatedLocationText {
@@ -1239,26 +1474,28 @@ private struct ArrivalManifestRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 14) {
+        HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
-                    lineBadge
-
-                    telemetryBadge
-
-                    if isWatching {
-                        HStack(spacing: 3) {
-                            Image(systemName: "bell.badge.fill")
-                                .font(.system(size: 9, weight: .bold))
-                            Text("WATCHING")
-                                .font(.system(size: 9, weight: .heavy, design: .rounded))
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        lineBadge
+                        telemetryBadge
+                        if isWatching {
+                            watchingBadge(compact: false)
+                                .transition(.opacity.combined(with: .scale(scale: 0.92)))
                         }
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                    }
+
+                    HStack(spacing: 6) {
+                        lineBadge
+                        telemetryBadge
+                        if isWatching {
+                            watchingBadge(compact: true)
+                                .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                        }
                     }
                 }
+                .frame(minHeight: 22, alignment: .leading)
 
                 Text("To \(arrival.tripHeadsign)")
                     .font(.headline)
@@ -1272,25 +1509,46 @@ private struct ArrivalManifestRow: View {
                         .lineLimit(1)
                 }
             }
-
-            Spacer(minLength: 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             VStack(alignment: .trailing, spacing: 3) {
                 Text(arrival.relativeMinutesText)
                     .font(.headline.weight(arrival.isPredicted ? .bold : .semibold))
                     .monospacedDigit()
                     .foregroundStyle(arrival.isPredicted ? .primary : .secondary)
+                    .lineLimit(1)
                     .contentTransition(.numericText())
                     .animation(.smooth(duration: 0.25), value: arrival.relativeMinutesText)
                 Text(arrival.clockTimeText)
                     .font(.subheadline.weight(.medium))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
                     .contentTransition(.numericText())
                     .animation(.smooth(duration: 0.25), value: arrival.clockTimeText)
             }
+            .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.vertical, 8)
+        .offset(x: peekOffsetX)
+    }
+
+    private func watchingBadge(compact: Bool) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: "bell.badge.fill")
+                .font(.system(size: 9, weight: .bold))
+            if !compact {
+                Text("WATCHING")
+                    .font(.system(size: 9, weight: .heavy, design: .rounded))
+                    .lineLimit(1)
+            }
+        }
+        .foregroundStyle(Color.accentColor)
+        .padding(.horizontal, compact ? 6 : 7)
+        .padding(.vertical, 3)
+        .background(Color.accentColor.opacity(0.14), in: Capsule())
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityLabel("Watching train")
     }
 
     @ViewBuilder
@@ -1302,11 +1560,13 @@ private struct ArrivalManifestRow: View {
                     .frame(width: 6, height: 6)
                 Text("Live")
                     .font(.caption2.weight(.semibold))
+                    .lineLimit(1)
             }
             .foregroundStyle(.green)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .background(Color.green.opacity(0.13), in: Capsule())
+            .fixedSize(horizontal: true, vertical: false)
             .accessibilityLabel("Real-time GPS prediction")
         } else {
             HStack(spacing: 3) {
@@ -1314,11 +1574,13 @@ private struct ArrivalManifestRow: View {
                     .font(.system(size: 9, weight: .semibold))
                 Text("Scheduled")
                     .font(.caption2.weight(.medium))
+                    .lineLimit(1)
             }
             .foregroundStyle(.secondary)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .background(Color.primary.opacity(0.06), in: Capsule())
+            .fixedSize(horizontal: true, vertical: false)
             .accessibilityLabel("Scheduled timetable time")
         }
     }
@@ -1331,6 +1593,538 @@ private struct ArrivalManifestRow: View {
             .padding(.vertical, 4)
             .background(arrival.transitMethod?.lineColor ?? Color(.secondaryLabel), in: Capsule())
             .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+/// Keeps `ServiceAlertsBannerCard` top-anchored at its animated intrinsic height inside `SwiftUI.List`
+/// (`UICollectionViewCell`) so UIKit's batch row-height update never snaps the outer glass box closed
+/// ahead of the collapsing dropdown content.
+private struct TopAnchoredAlertCardHostLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        return subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        subview.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: nil)
+        )
+    }
+}
+
+/// Animates the expandable service-alert drawer height (`fullHeight * progress`) in lockstep with the
+/// outer glass card so the dropdown folds upward inside the external box rather than lingering outside it.
+private struct ServiceAlertsAccordionLayout: Layout, Animatable {
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let fullSize = subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        let clamped = max(0, min(1, progress))
+        return CGSize(width: fullSize.width, height: fullSize.height * clamped)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        let fullSize = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+        let clamped = max(0, min(1, progress))
+        let upwardSlide = (1 - clamped) * min(18, fullSize.height * 0.16)
+        subview.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY - upwardSlide),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: fullSize.height)
+        )
+    }
+}
+
+private struct ServiceAlertsBannerCard: View {
+    let alerts: [TransitAlert]
+    @Binding var isExpanded: Bool
+    var onFrameChange: ((CGRect) -> Void)? = nil
+    var onCardDisappear: (() -> Void)? = nil
+
+    private static let expandCollapseAnimation: Animation = .spring(response: 0.28, dampingFraction: 0.90)
+
+    private var leadAlert: TransitAlert? {
+        alerts.first
+    }
+
+    private var isExpandable: Bool {
+        guard let leadAlert else { return false }
+        return alerts.count > 1 || leadAlert.hasAdditionalDetails || leadAlert.cleanTitle.count > 65
+    }
+
+    private var expansionProgress: CGFloat {
+        (isExpanded && isExpandable) ? 1.0 : 0.0
+    }
+
+    private var unionAffectedLines: [TransitMethod] {
+        var result: [TransitMethod] = []
+        for alert in alerts {
+            for line in alert.affectedLines where !result.contains(line) {
+                result.append(line)
+            }
+        }
+        return result
+    }
+
+    private func toggleExpanded() {
+        HapticFeedback.playImpact(style: .light)
+        withAnimation(Self.expandCollapseAnimation) {
+            isExpanded.toggle()
+        }
+    }
+
+    private func collapse() {
+        guard isExpanded else { return }
+        HapticFeedback.playImpact(style: .light)
+        withAnimation(Self.expandCollapseAnimation) {
+            isExpanded = false
+        }
+    }
+
+    var body: some View {
+        if let leadAlert {
+            let leadTint = Self.tintColor(for: leadAlert)
+            TopAnchoredAlertCardHostLayout {
+                VStack(alignment: .leading, spacing: 0) {
+                    if isExpandable {
+                        Button(action: toggleExpanded) {
+                            headerRow(for: leadAlert, tint: leadTint)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityHint(isExpanded ? "Double-tap to collapse service alerts" : "Double-tap to expand service alert details")
+                    } else {
+                        headerRow(for: leadAlert, tint: leadTint)
+                    }
+
+                    if isExpandable {
+                        ServiceAlertsAccordionLayout(progress: expansionProgress) {
+                            expandedDropdownContent(for: leadAlert, tint: leadTint)
+                                .opacity(isExpanded ? 1.0 : 0.0)
+                        }
+                        .clipped()
+                        .allowsHitTesting(isExpanded)
+                        .accessibilityHidden(!isExpanded)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .liquidGlassCard(cornerRadius: 20)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(leadTint.opacity(0.28), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .global)
+                } action: { frame in
+                    onFrameChange?(frame)
+                }
+            }
+            .animation(Self.expandCollapseAnimation, value: isExpanded)
+            .onDisappear {
+                onCardDisappear?()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func expandedDropdownContent(for leadAlert: TransitAlert, tint leadTint: Color) -> some View {
+        let hasMiddleBody = alerts.count > 1 || leadAlert.hasAdditionalDetails
+        VStack(alignment: .leading, spacing: 0) {
+            if hasMiddleBody {
+                Divider()
+                    .padding(.horizontal, 14)
+
+                if alerts.count == 1 {
+                    alertBodyDetails(for: leadAlert, tint: leadTint)
+                        .padding(.horizontal, 14)
+                        .padding(.top, 12)
+                        .padding(.bottom, 8)
+                } else {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(Array(alerts.enumerated()), id: \.element.id) { index, alert in
+                            multiAlertRow(for: alert)
+
+                            if index < alerts.count - 1 {
+                                Divider()
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 12)
+                    .padding(.bottom, 8)
+                }
+            }
+
+            Divider()
+                .padding(.horizontal, 14)
+
+            Button(action: collapse) {
+                HStack(spacing: 5) {
+                    Spacer(minLength: 0)
+                    Text(alerts.count > 1 ? "Hide Service Alerts" : "Hide Alert Details")
+                        .font(.caption.weight(.semibold))
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 10, weight: .bold))
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.vertical, 9)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Collapses the expanded service alert dropdown")
+        }
+    }
+
+    private func headerRow(for leadAlert: TransitAlert, tint: Color) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(tint.opacity(0.15))
+                    .frame(width: 32, height: 32)
+                Image(systemName: Self.iconName(for: leadAlert))
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(tint)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    Text(eyebrowTitle(for: leadAlert))
+                        .font(.system(size: 10, weight: .heavy, design: .rounded))
+                        .foregroundStyle(tint)
+
+                    let headerLines = alerts.count == 1 ? leadAlert.affectedLines : unionAffectedLines
+                    ForEach(headerLines) { line in
+                        alertLinePill(for: line)
+                    }
+
+                    if alerts.count == 1, let tag = leadAlert.metadataTagText {
+                        Text("· \(tag)")
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                if !(isExpanded && alerts.count > 1) {
+                    Text(leadAlert.cleanTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(isExpanded ? nil : 2)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("Tap anywhere to close.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Spacer(minLength: 6)
+
+            if isExpandable {
+                HStack(spacing: 6) {
+                    if !isExpanded && alerts.count > 1 {
+                        Text("+\(alerts.count - 1)")
+                            .font(.caption2.weight(.bold))
+                            .monospacedDigit()
+                            .foregroundStyle(tint)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(tint.opacity(0.14), in: Capsule())
+                    }
+
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
+    }
+
+    private func multiAlertRow(for alert: TransitAlert) -> some View {
+        let tint = Self.tintColor(for: alert)
+        return VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    Image(systemName: Self.iconName(for: alert))
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(tint)
+
+                    ForEach(alert.affectedLines) { line in
+                        alertLinePill(for: line)
+                    }
+
+                    if let tag = alert.metadataTagText {
+                        Text(tag)
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
+                    }
+
+                    Spacer(minLength: 0)
+                }
+
+                Text(alert.cleanTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                collapse()
+            }
+
+            if alert.hasAdditionalDetails {
+                alertBodyDetails(for: alert, tint: tint)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func alertBodyDetails(for alert: TransitAlert, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !alert.bodyBlocks.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(alert.bodyBlocks.enumerated()), id: \.offset) { _, block in
+                        switch block {
+                        case .paragraph(let text):
+                            Text(text)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        case .bullet(let item):
+                            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                                Text("•")
+                                    .font(.footnote.weight(.bold))
+                                    .foregroundStyle(tint)
+                                Text(item)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    collapse()
+                }
+            }
+
+            if let url = alert.resolvedURL {
+                Link(destination: url) {
+                    HStack(spacing: 5) {
+                        Text(alert.linkLabelText)
+                            .font(.caption.weight(.semibold))
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 10, weight: .bold))
+                    }
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(tint.opacity(0.12), in: Capsule())
+                }
+                .padding(.top, 2)
+            }
+        }
+    }
+
+    private func alertLinePill(for method: TransitMethod) -> some View {
+        Text(method.rawValue)
+            .font(.system(size: 9, weight: .bold, design: .rounded))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(method.lineColor, in: Capsule())
+    }
+
+    private func eyebrowTitle(for leadAlert: TransitAlert) -> String {
+        if alerts.count > 1 {
+            return "\(alerts.count) SERVICE ALERTS"
+        }
+        switch leadAlert.category {
+        case .severeDisruption:
+            return "SEVERE ALERT"
+        case .serviceDisruption:
+            return "SERVICE ALERT"
+        case .scheduleAdvisory:
+            return leadAlert.isHolidayAlert ? "HOLIDAY SCHEDULE" : "SERVICE NOTICE"
+        case .facilityNotice:
+            return "STATION NOTICE"
+        }
+    }
+
+    fileprivate static func iconName(for alert: TransitAlert) -> String {
+        switch alert.category {
+        case .severeDisruption:
+            return "exclamationmark.octagon.fill"
+        case .serviceDisruption:
+            return "exclamationmark.triangle.fill"
+        case .scheduleAdvisory:
+            return alert.isHolidayAlert ? "calendar" : "info.circle.fill"
+        case .facilityNotice:
+            return "arrow.up.arrow.down.circle.fill"
+        }
+    }
+
+    fileprivate static func tintColor(for alert: TransitAlert) -> Color {
+        switch alert.category {
+        case .severeDisruption:
+            return .red
+        case .serviceDisruption:
+            return .orange
+        case .scheduleAdvisory:
+            return .blue
+        case .facilityNotice:
+            return .teal
+        }
+    }
+}
+
+private struct NearestStationBannerCard: View {
+    enum Mode: Equatable {
+        case detected(stationName: String, distanceLabel: String?, isSelected: Bool)
+        case locating
+        case needsPermission(isDenied: Bool)
+    }
+
+    let mode: Mode
+    let action: () -> Void
+
+    private var isAlreadySelected: Bool {
+        if case .detected(_, _, let isSelected) = mode {
+            return isSelected
+        }
+        return false
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .fill(Color.accentColor.opacity(0.15))
+                        .frame(width: 32, height: 32)
+                    Image(systemName: leadingIconName)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.tint)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text("NEAREST STATION")
+                            .font(.system(size: 10, weight: .heavy, design: .rounded))
+                            .foregroundStyle(.secondary)
+                        if case .detected(_, let distanceLabel?, _) = mode {
+                            Text("· \(distanceLabel)")
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Text(primaryTitle)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+
+                Spacer(minLength: 6)
+
+                trailingAccessory
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .liquidGlassCard(cornerRadius: 20)
+        }
+        .buttonStyle(.plain)
+        .disabled(isAlreadySelected || mode == .locating)
+    }
+
+    private var leadingIconName: String {
+        switch mode {
+        case .detected, .locating:
+            return "location.fill"
+        case .needsPermission(let isDenied):
+            return isDenied ? "location.slash.fill" : "location.fill"
+        }
+    }
+
+    private var primaryTitle: String {
+        switch mode {
+        case .detected(let stationName, _, _):
+            return stationName
+        case .locating:
+            return "Finding nearest station…"
+        case .needsPermission:
+            return "Nearest station to your location"
+        }
+    }
+
+    @ViewBuilder
+    private var trailingAccessory: some View {
+        switch mode {
+        case .detected(_, _, let isSelected):
+            if isSelected {
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption2.weight(.bold))
+                    Text("Selected")
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.primary.opacity(0.06), in: Capsule())
+            } else {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.caption2.weight(.bold))
+                    Text("Select")
+                        .font(.caption.weight(.bold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .liquidGlassCapsule(tint: .accentColor, interactive: true)
+            }
+        case .locating:
+            ProgressView()
+                .controlSize(.small)
+                .padding(.horizontal, 8)
+        case .needsPermission(let isDenied):
+            HStack(spacing: 4) {
+                Image(systemName: isDenied ? "gearshape.fill" : "location.fill")
+                    .font(.caption2.weight(.bold))
+                Text(isDenied ? "Enable" : "Locate")
+                    .font(.caption.weight(.bold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .liquidGlassCapsule(tint: .accentColor, interactive: true)
+        }
     }
 }
 

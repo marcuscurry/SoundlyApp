@@ -188,7 +188,7 @@ struct SavedRoutesMapCarouselDesign: View {
             .padding(.top, 8)
             .padding(.bottom, 8)
 
-            ScrollView {
+            ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 12) {
                     if let activeTip = tipStore.activeSavedRoutesTip(
                         hasActiveRoutes: !context.activeRoutes.isEmpty,
@@ -198,30 +198,49 @@ struct SavedRoutesMapCarouselDesign: View {
                         if activeTip == .savedRoutesMapAndSwap {
                             let hasRoutes = !context.activeRoutes.isEmpty
                             SoundlyGuideBubble(
-                                title: hasRoutes ? "Swap Direction & Rail Map" : "Save Stop-to-Stop Routes",
-                                messageText: hasRoutes
-                                    ? Text("Tap ")
-                                        + Text(Image(systemName: "arrow.left.arrow.right")).fontWeight(.bold)
-                                        + Text(" on a route card to reverse origin and destination, or tap ")
-                                        + Text("Map").fontWeight(.semibold)
-                                        + Text(" to view it on the rail map.")
-                                    : Text("Pin stop-to-stop Link trips here, then tap ")
-                                        + Text(Image(systemName: "arrow.left.arrow.right")).fontWeight(.bold)
-                                        + Text(" anytime to reverse origin and destination."),
-                                systemImage: hasRoutes ? "arrow.left.arrow.right" : "bookmark.fill",
+                                title: "Saved Routes & Rail Map",
+                                message: hasRoutes
+                                    ? "Track door-to-door Link commutes with live wait and ride times."
+                                    : "Save your frequent 1 Line or 2 Line trips for live door-to-door estimates.",
+                                systemImage: "map.fill",
+                                highlights: [
+                                    GuideHighlightItem(
+                                        id: "saved-routes-map",
+                                        systemImage: "map.fill",
+                                        title: "Interactive Rail Map",
+                                        detailText: hasRoutes
+                                            ? Text("Tap ")
+                                                + Text("Map").fontWeight(.semibold)
+                                                + Text(" above or tap any route card to view its rail corridor and swipe between routes.")
+                                            : Text("Once saved, tap ")
+                                                + Text("Map").fontWeight(.semibold)
+                                                + Text(" or any route card to view your trip on the rail map and swipe between routes.")
+                                    ),
+                                    GuideHighlightItem(
+                                        id: "saved-routes-swap",
+                                        systemImage: "arrow.left.arrow.right",
+                                        title: "1-Tap Reverse Direction",
+                                        detailText: Text("Tap ")
+                                            + Text(Image(systemName: "arrow.left.arrow.right")).fontWeight(.bold)
+                                            + Text(" on a route card anytime to flip origin and destination.")
+                                    ),
+                                ],
                                 stepIndex: 4,
                                 totalSteps: SoundlyGuideTip.totalGuidedSteps,
                                 pointerEdge: hasRoutes ? .top : .bottom,
                                 pointerAlignment: hasRoutes ? .trailing : .leading,
-                                actionTitle: "Finish",
+                                actionTitle: "Next",
+                                onSkipTour: {
+                                    tipStore.skipFirstTimeGuidedTour()
+                                },
                                 onDismiss: {
                                     tipStore.advanceGuidedTour(from: .savedRoutesMapAndSwap)
                                 }
                             )
                         } else if activeTip == .proRoutesAndRideStats {
                             SoundlyGuideBubble(
-                                title: "10 Routes, Icons & Ride Stats",
-                                message: "Edit any route to choose a custom icon or emoji, and view your Station Leaderboard in Account → Stats.",
+                                title: "10 Routes, Rail Map & Ride Stats",
+                                message: "Tap Map or any route card to swipe through up to 10 custom-emoji routes on the rail map, and view your Station Leaderboard in Account → Stats.",
                                 systemImage: "sparkles",
                                 tint: Color(red: 0.14, green: 0.62, blue: 0.42),
                                 badgeText: "PRO",
@@ -477,7 +496,7 @@ private struct AddNewRouteCarouselCard: View {
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
@@ -694,7 +713,7 @@ struct SavedRoutesListSectionContent: View {
                         )
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                     }
 
                     Spacer(minLength: 6)

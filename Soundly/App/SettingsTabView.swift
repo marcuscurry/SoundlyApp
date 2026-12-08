@@ -119,6 +119,7 @@ struct SettingsTabView: View {
     @Environment(SubscriptionManager.self) private var subscriptionManager
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dismiss) private var dismiss
     private var tipStore = OnboardingTipStore.shared
 
     @State private var notificationPermissionStatus: NotificationPermissionStatus = .notDetermined
@@ -192,7 +193,7 @@ struct SettingsTabView: View {
     }
 
     var body: some View {
-        ScrollView {
+        ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 16) {
                 commuterPassHeroCard
 
@@ -220,6 +221,10 @@ struct SettingsTabView: View {
                 }
 
                 alertsNavigationCard
+
+                feedbackNavigationCard
+
+                quickStartGuideCard
 
                 aboutAndLegalCard
 
@@ -492,7 +497,96 @@ struct SettingsTabView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - 4. Compact Bottom Row (About, Legal & Restore)
+    // MARK: - 4. Feedback & Bug Report Card
+
+    private var feedbackNavigationCard: some View {
+        Button {
+            HapticFeedback.playImpact(style: .light)
+            FeedbackService.shared.presentFeedbackSheet(
+                category: .bug,
+                entryPoint: .settingsCard
+            )
+        } label: {
+            HStack(spacing: 12) {
+                SettingsIconBadge(systemImage: "bubble.left.and.exclamationmark.bubble.right.fill", tint: .indigo)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("Feedback & Bug Report")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+
+                        if let badge = AppDistributionEnvironment.current.displayBadge {
+                            Text(badge)
+                                .font(.system(size: 10, weight: .heavy))
+                                .foregroundStyle(.indigo)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.indigo.opacity(0.16), in: Capsule())
+                        }
+                    }
+
+                    Text("Report wrong ETAs, bugs, or feature ideas")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            .SettingsGlassSurface(cornerRadius: 22)
+            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 4b. Quick-Start Guide Replay Card
+
+    private var quickStartGuideCard: some View {
+        Button {
+            HapticFeedback.playNotification(type: .success)
+            tipStore.resetAllGuides(includeProWelcomeSheet: false, jumpToHomeTour: true)
+            dismiss()
+        } label: {
+            HStack(spacing: 12) {
+                SettingsIconBadge(systemImage: "sparkles.rectangle.stack.fill", tint: .teal)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Quick-Start Guide")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    Text("Bring back the step-by-step tour on Home")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
+                Image(systemName: "arrow.counterclockwise")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.tint)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            .SettingsGlassSurface(cornerRadius: 22)
+            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Quick-Start Guide")
+        .accessibilityHint("Resets and launches the step-by-step quick-start guide on the Home tab")
+    }
+
+    // MARK: - 5. Compact Bottom Row (About, Legal & Restore)
 
     private var aboutAndLegalCard: some View {
         NavigationLink {
@@ -647,7 +741,7 @@ struct CustomizationSettingsView: View {
     }
 
     var body: some View {
-        ScrollView {
+        ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 20) {
                 // 1. Appearance (Synced Preference)
                 VStack(alignment: .leading, spacing: 10) {
@@ -999,7 +1093,7 @@ struct NotificationsAndTrackingSettingsView: View {
     }
 
     var body: some View {
-        ScrollView {
+        ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 20) {
                 // 1. iOS System Permissions
                 VStack(alignment: .leading, spacing: 10) {
@@ -1239,7 +1333,7 @@ struct AboutAndLegalSettingsView: View {
     }
 
     var body: some View {
-        ScrollView {
+        ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 22) {
                 // 1. Billing, Restore & Offer Codes
                 VStack(alignment: .leading, spacing: 10) {
@@ -1347,6 +1441,56 @@ struct AboutAndLegalSettingsView: View {
 
                         Divider().padding(.leading, 60)
 
+                        Button {
+                            HapticFeedback.playImpact(style: .light)
+                            FeedbackService.shared.presentFeedbackSheet(
+                                category: .bug,
+                                entryPoint: .settingsCard
+                            )
+                        } label: {
+                            HStack(spacing: 14) {
+                                SettingsIconBadge(systemImage: "ladybug.fill", tint: .indigo)
+                                Text("Send Feedback & Bug Report")
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 13)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Divider().padding(.leading, 60)
+
+                        HStack(spacing: 14) {
+                            SettingsIconBadge(systemImage: "iphone.radiowaves.left.and.right", tint: .purple)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Shake & Screenshot Bug Prompt")
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                Text("Show quick report banner on shake or screenshot")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Toggle(
+                                "",
+                                isOn: Binding(
+                                    get: { FeedbackService.shared.isShakeAndScreenshotPromptEnabled },
+                                    set: { FeedbackService.shared.isShakeAndScreenshotPromptEnabled = $0 }
+                                )
+                            )
+                            .labelsHidden()
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+
+                        Divider().padding(.leading, 60)
+
                         externalLinkRow(
                             title: "Contact Support",
                             systemImage: "envelope.fill",
@@ -1384,16 +1528,18 @@ struct AboutAndLegalSettingsView: View {
                             HStack(spacing: 14) {
                                 SettingsIconBadge(systemImage: "sparkles.rectangle.stack.fill", tint: .accentColor)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("Replay Guided Tutorial")
+                                    Text("Replay Quick-Start Guide")
                                         .font(.body.weight(.medium))
                                         .foregroundStyle(.primary)
+                                        .fixedSize(horizontal: false, vertical: true)
                                     Text(
                                         didReplayTutorials
-                                            ? "Guided tour started on Home"
-                                            : "Walk through station, arrival, and route features step by step"
+                                            ? "Quick-start guide started on Home"
+                                            : "Walk through stations, arrivals, saved routes, the rail map, and feedback"
                                     )
                                     .font(.caption)
                                     .foregroundStyle(didReplayTutorials ? Color.green : Color.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 }
                                 Spacer()
                                 if didReplayTutorials {
@@ -1425,9 +1571,11 @@ struct AboutAndLegalSettingsView: View {
                                         Text("Soundly Pro Quick-Start Guide")
                                             .font(.body.weight(.medium))
                                             .foregroundStyle(.primary)
+                                            .fixedSize(horizontal: false, vertical: true)
                                         Text("Open the Pro Pass toolkit overview sheet")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
                                     }
                                     Spacer()
                                     Image(systemName: "chevron.right")
@@ -1511,7 +1659,7 @@ private struct DebugSettingsView: View {
             }
         )
 
-        ScrollView {
+        ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 10) {
                     SettingsSectionHeader(title: "Entitlement Override")
@@ -1593,6 +1741,54 @@ private struct DebugSettingsView: View {
                             HStack(spacing: 14) {
                                 SettingsIconBadge(systemImage: "checkmark.seal.fill", tint: .green)
                                 Text("Preview Pro Welcome Half-Sheet")
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: "arrow.up.forward.app")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 13)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .SettingsGlassSurface(cornerRadius: 24)
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    SettingsSectionHeader(title: "Feedback & Arrival Accuracy")
+
+                    VStack(spacing: 0) {
+                        Button {
+                            FeedbackService.shared.handleCaptureTrigger(entryPoint: .shakeBanner)
+                        } label: {
+                            HStack(spacing: 14) {
+                                SettingsIconBadge(systemImage: "ladybug.fill", tint: .indigo)
+                                Text("Preview Shake / Screenshot Banner")
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: "arrow.up.forward.app")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 13)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Divider().padding(.leading, 60)
+
+                        Button {
+                            HapticFeedback.playImpact(style: .light)
+                            TripWatchStore.shared.previewArrivalFeedbackPrompt()
+                        } label: {
+                            HStack(spacing: 14) {
+                                SettingsIconBadge(systemImage: "clock.badge.checkmark.fill", tint: .green)
+                                Text("Preview Watched Train Accuracy Card")
                                     .font(.body.weight(.medium))
                                     .foregroundStyle(.primary)
                                 Spacer()

@@ -46,6 +46,9 @@ enum SharedStore {
     nonisolated static let hasSeenProWelcomePassKey = "hasSeenProWelcomePass_v1"
     nonisolated static let debugProOverrideKey = "debugProOverride"
     nonisolated static let showDebugTierPillKey = "showDebugTierPill"
+    nonisolated static let shakeAndScreenshotFeedbackEnabledKey = "shakeAndScreenshotFeedbackEnabled"
+    nonisolated static let persistedWatchedTrainSnapshotKey = "persistedWatchedTrainSnapshot_v1"
+    nonisolated static let promptedWatchedTrainIDsKey = "promptedWatchedTrainIDs_v1"
 
     nonisolated private static let userScopeInitializedSuffix = "initialized"
 
@@ -270,6 +273,8 @@ enum SharedStore {
                 recentStationIDsKey,
                 latestStationArrivalsCacheKey,
                 profileAvatarBase64Key,
+                persistedWatchedTrainSnapshotKey,
+                promptedWatchedTrainIDsKey,
             ]
         for key in activeWorkingKeys {
             defaults.removeObject(forKey: key)
@@ -439,10 +444,11 @@ enum SharedStore {
         }
 
         let futureArrivals = decoded.arrivals.filter { $0.shouldDisplayOnArrivalBoard(at: now) }
+        let activeAlerts = decoded.alerts.filter { $0.isActive(at: now) }
         return SharedStationArrivalsCache(
             stopKey: decoded.stopKey,
             arrivals: futureArrivals,
-            alerts: decoded.alerts,
+            alerts: activeAlerts,
             timestamp: decoded.timestamp
         )
     }

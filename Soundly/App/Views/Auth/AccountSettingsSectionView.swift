@@ -1,19 +1,6 @@
 import PhotosUI
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
-
-/// Imports any `PhotosPicker` asset (HEIC, HDR, PNG, JPEG, or Live Photo still frame) as image data
-/// so iOS Simulator and physical iPhone photo libraries load reliably on PhotosUI's background queue.
-private nonisolated struct PickedAvatarImage: Transferable, Sendable {
-    let data: Data
-
-    static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(importedContentType: .image) { data in
-            PickedAvatarImage(data: data)
-        }
-    }
-}
 
 struct AccountView: View {
     @Environment(AuthManager.self) private var authManager
@@ -30,7 +17,7 @@ struct AccountView: View {
     @State private var isShowingDeleteAccount = false
 
     var body: some View {
-        ScrollView {
+        ScrollView(.vertical, showsIndicators: false) {
             if let user = authManager.currentUser {
                 VStack(alignment: .leading, spacing: 20) {
                     profileHeroCard(user: user)
@@ -147,10 +134,25 @@ struct AccountView: View {
                 .sheet(isPresented: $isShowingDeleteAccount) {
                     DeleteAccountSheet(user: user)
                 }
-                .onChange(of: selectedPhotoItem) {
-                    guard let selectedPhotoItem else { return }
-                    Task {
-                        await loadAndSaveAvatar(from: selectedPhotoItem, user: user)
+                .onChange(of: selectedPhotoItem) { _, newItem in
+                    guard let newItem else { return }
+                    selectedPhotoItem = nil
+                    let syncService = profileSync
+                    let auth = authManager
+                    auth.clearMessages()
+                    isProcessingPhoto = true
+                    Task { @MainActor in
+                        defer { isProcessingPhoto = false }
+                        let result = await syncService.importAndSaveAvatar(from: newItem, for: user)
+                        switch result {
+                        case .success(let syncedRemotely):
+                            HapticFeedback.playNotification(type: .success)
+                            if syncedRemotely {
+                                auth.statusMessage = "Profile photo updated."
+                            }
+                        case .failure(let importError):
+                            auth.errorMessage = importError.localizedDescription
+                        }
                     }
                 }
             }
@@ -168,7 +170,7 @@ struct AccountView: View {
                     ZStack(alignment: .bottomTrailing) {
                         ProfileAvatarView(size: 88)
                             .overlay {
-                                if isProcessingPhoto {
+                                if isProcessingPhoto || profileSync.isUpdatingAvatar {
                                     Circle()
                                         .fill(.ultraThinMaterial)
                                     ProgressView()
@@ -387,38 +389,6 @@ struct AccountView: View {
         }
         .padding(14)
         .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private func loadAndSaveAvatar(from item: PhotosPickerItem, user: AuthUser) async {
-        authManager.clearMessages()
-        isProcessingPhoto = true
-        defer {
-            isProcessingPhoto = false
-            selectedPhotoItem = nil
-        }
-
-        do {
-            let rawData: Data?
-            if let picked = try? await item.loadTransferable(type: PickedAvatarImage.self) {
-                rawData = picked.data
-            } else {
-                rawData = try await item.loadTransferable(type: Data.self)
-            }
-
-            guard let rawData,
-                  let compressed = AvatarImageHelper.makeCompressedBase64(from: rawData) else {
-                authManager.errorMessage = "Couldn't process the selected image. Try choosing a standard photo."
-                return
-            }
-
-            let syncedRemotely = await profileSync.updateAvatar(base64: compressed, for: user)
-            HapticFeedback.playNotification(type: .success)
-            if syncedRemotely {
-                authManager.statusMessage = "Profile photo updated."
-            }
-        } catch {
-            authManager.errorMessage = "Couldn't load photo: \(error.localizedDescription)"
-        }
     }
 }
 

@@ -2,9 +2,26 @@ import FirebaseCore
 import FirebaseFirestore
 import Foundation
 import Observation
+import os
+import PhotosUI
+import SwiftUI
 #if canImport(WidgetKit)
 import WidgetKit
 #endif
+
+enum AvatarImportError: LocalizedError, Equatable {
+    case unreadableAsset
+    case compressionFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .unreadableAsset:
+            return "Couldn't load the selected photo from your library. Please try another image."
+        case .compressionFailed:
+            return "Couldn't process the selected image. Try choosing a standard photo."
+        }
+    }
+}
 
 enum CloudSyncState: Equatable {
     case idle
@@ -186,10 +203,14 @@ struct UserPreferencesSnapshot: Equatable, Sendable {
 @MainActor
 @Observable
 final class UserProfileSyncService {
+    private static let avatarLogger = Logger(subsystem: "net.rozar.soundly", category: "AvatarSync")
+
     private(set) var syncState: CloudSyncState = .idle
     private(set) var isApplyingRemoteSnapshot = false
-    /// Active signed-in user's custom profile picture Base64 (backed by per-UID disk cache + `users/{uid}/media/avatar`).
+    /// Active signed-in user's custom profile picture Base64 (backed by App Group disk cache + `users/{uid}/media/avatar`).
     private(set) var currentAvatarBase64: String = ""
+    /// True while a picked photo is being decoded, compressed, or uploaded.
+    private(set) var isUpdatingAvatar = false
     /// True only after initial cloud pull/seed completes for `activeUID`, enforcing pull-before-push safety.
     private(set) var isHydratedForActiveUser = false
 
@@ -202,6 +223,9 @@ final class UserProfileSyncService {
     @ObservationIgnored private(set) var syncedGeneration: UInt64 = 0
     @ObservationIgnored private(set) var inFlightPushCount: Int = 0
     @ObservationIgnored private var isPushingAvatar = false
+    @ObservationIgnored private(set) var localAvatarGeneration: UInt64 = 0
+    @ObservationIgnored private(set) var syncedAvatarGeneration: UInt64 = 0
+    @ObservationIgnored private var lastPushedAvatarBase64: String?
     /// Tracks whether `users/{uid}/media/avatar` exists on Firestore (`nil` until probed) so first-time
     /// photo uploads use `setData` (`create`) instead of `updateData` (`update`), which fails `isDocOwner()`
     /// with `PERMISSION_DENIED` when `resource == null`.
@@ -280,6 +304,9 @@ final class UserProfileSyncService {
             syncedGeneration = 0
             inFlightPushCount = 0
             isPushingAvatar = false
+            localAvatarGeneration = 0
+            syncedAvatarGeneration = 0
+            lastPushedAvatarBase64 = nil
             remoteAvatarDocumentExists = nil
             isHydratedForActiveUser = false
             syncState = .idle
@@ -287,7 +314,8 @@ final class UserProfileSyncService {
         SharedStore.activateUserSession(uid: user.uid, in: defaults)
         currentAvatarBase64 = AvatarImageHelper.loadLocalAvatarBase64(
             forUID: user.uid,
-            baseDirectory: avatarBaseDirectory
+            baseDirectory: avatarBaseDirectory,
+            defaults: avatarBaseDirectory == nil ? defaults : nil
         )
     }
 
@@ -315,16 +343,18 @@ final class UserProfileSyncService {
         return true
     }
 
-    /// Guards incoming `users/{uid}/media/avatar` listener snapshots so an offline or not-yet-uploaded local
-    /// profile photo is never erased by a `!snapshot.exists` server callback or stale remote snapshot.
+    /// Guards incoming `users/{uid}/media/avatar` listener snapshots so an offline, cache-miss, or not-yet-uploaded
+    /// local profile photo is never erased by a `!snapshot.exists` callback or stale remote snapshot.
     func shouldApplyIncomingRemoteAvatar(
         remoteExists: Bool,
         remoteBase64: String,
+        isFromCache: Bool = false,
         hasPendingLocalWrites: Bool,
         forUID uid: String,
         in defaults: UserDefaults = SharedStore.defaults
     ) -> Bool {
         guard !hasPendingLocalWrites, !isPushingAvatar else { return false }
+        guard localAvatarGeneration <= syncedAvatarGeneration else { return false }
 
         if Self.hasPendingAvatarUpload(forUID: uid, in: defaults) {
             if remoteExists && !remoteBase64.isEmpty && remoteBase64 == currentAvatarBase64 {
@@ -340,6 +370,12 @@ final class UserProfileSyncService {
             return false
         }
 
+        // A cold or offline local Firestore cache miss (`isFromCache && !remoteExists`) is never proof
+        // that the user deleted their avatar on the server.
+        if !remoteExists && isFromCache {
+            return false
+        }
+
         return true
     }
 
@@ -352,6 +388,10 @@ final class UserProfileSyncService {
         syncedGeneration = 0
         inFlightPushCount = 0
         isPushingAvatar = false
+        isUpdatingAvatar = false
+        localAvatarGeneration = 0
+        syncedAvatarGeneration = 0
+        lastPushedAvatarBase64 = nil
         remoteAvatarDocumentExists = nil
         isHydratedForActiveUser = false
         currentAvatarBase64 = ""
@@ -415,26 +455,37 @@ final class UserProfileSyncService {
 
         // Hydrate or flush custom profile avatar independently so a preference error never blocks or wipes avatars.
         do {
+            if Self.hasPendingAvatarUpload(forUID: user.uid), currentAvatarBase64.isEmpty {
+                // Heal any orphaned pending flag if no local photo bytes exist so remote avatars can apply cleanly.
+                Self.setPendingAvatarUpload(false, forUID: user.uid)
+            }
+
             let avatarSnap = try await avatarRef.getDocument()
             guard activeUID == user.uid else { return }
-            remoteAvatarDocumentExists = avatarSnap.exists
+            if !avatarSnap.metadata.isFromCache || avatarSnap.exists {
+                remoteAvatarDocumentExists = avatarSnap.exists
+            }
 
             if Self.hasPendingAvatarDelete(forUID: user.uid) {
                 if avatarSnap.exists {
                     _ = await removeAvatar(for: user)
-                } else {
+                } else if !avatarSnap.metadata.isFromCache {
                     Self.setPendingAvatarDelete(false, forUID: user.uid)
                 }
             } else if Self.hasPendingAvatarUpload(forUID: user.uid), !currentAvatarBase64.isEmpty {
                 if !isPushingAvatar {
-                    _ = await pushAvatarToCloud(base64: currentAvatarBase64, for: user)
+                    _ = await pushAvatarToCloud(
+                        base64: currentAvatarBase64,
+                        for: user,
+                        pushGeneration: localAvatarGeneration
+                    )
                 }
             } else if avatarSnap.exists,
                       let avatarData = avatarSnap.data(),
                       let remoteBase64 = avatarData["avatarBase64"] as? String,
                       !remoteBase64.isEmpty,
                       remoteBase64.count <= AvatarImageHelper.maxRemoteBase64Length {
-                if !isPushingAvatar {
+                if !isPushingAvatar && localAvatarGeneration <= syncedAvatarGeneration {
                     applyRemoteAvatar(remoteBase64, forUID: user.uid)
                 }
                 if !legacyInlineAvatar.isEmpty {
@@ -446,28 +497,29 @@ final class UserProfileSyncService {
             } else if !legacyInlineAvatar.isEmpty,
                       legacyInlineAvatar.count <= AvatarImageHelper.maxRemoteBase64Length {
                 // One-time migration from legacy inline `users/{uid}.avatarBase64` -> `users/{uid}/media/avatar`
-                if !isPushingAvatar {
+                if !isPushingAvatar && localAvatarGeneration <= syncedAvatarGeneration {
                     applyRemoteAvatar(legacyInlineAvatar, forUID: user.uid)
                 }
-                do {
-                    try await avatarRef.setData([
-                        "uid": user.uid,
-                        "avatarBase64": legacyInlineAvatar,
-                        "createdAt": FieldValue.serverTimestamp(),
-                        "updatedAt": FieldValue.serverTimestamp(),
-                    ])
-                    remoteAvatarDocumentExists = true
+                Self.setPendingAvatarUpload(true, forUID: user.uid)
+                let migrated = await pushAvatarToCloud(
+                    base64: legacyInlineAvatar,
+                    for: user,
+                    pushGeneration: localAvatarGeneration
+                )
+                if migrated {
                     try? await docRef.updateData([
                         "avatarBase64": FieldValue.delete(),
                         "updatedAt": FieldValue.serverTimestamp(),
                     ])
-                } catch {
-                    Self.setPendingAvatarUpload(true, forUID: user.uid)
                 }
             } else if !currentAvatarBase64.isEmpty && !isPushingAvatar {
                 // Local disk cache had an offline-saved photo that hasn't reached Firestore yet
                 Self.setPendingAvatarUpload(true, forUID: user.uid)
-                _ = await pushAvatarToCloud(base64: currentAvatarBase64, for: user)
+                _ = await pushAvatarToCloud(
+                    base64: currentAvatarBase64,
+                    for: user,
+                    pushGeneration: localAvatarGeneration
+                )
             }
 
             if let preferencesError {
@@ -478,6 +530,7 @@ final class UserProfileSyncService {
                 syncState = .synced(.now)
             }
         } catch {
+            Self.avatarLogger.error("Avatar bootstrap read failed: \(error.localizedDescription, privacy: .public)")
             let reportedError = preferencesError ?? error
             syncState = .error("Cloud sync unavailable: \(reportedError.localizedDescription)")
         }
@@ -509,13 +562,19 @@ final class UserProfileSyncService {
         }
 
         avatarListenerHandle?.remove()
-        avatarListenerHandle = avatarRef.addSnapshotListener { [weak self] snapshot, _ in
+        avatarListenerHandle = avatarRef.addSnapshotListener { [weak self] snapshot, error in
             Task { @MainActor [weak self] in
                 guard let self, self.activeUID == user.uid else { return }
+                if let error {
+                    Self.avatarLogger.error("Avatar listener error: \(error.localizedDescription, privacy: .public)")
+                    return
+                }
                 guard let snapshot, !snapshot.metadata.hasPendingWrites else {
                     return
                 }
-                self.remoteAvatarDocumentExists = snapshot.exists
+                if !snapshot.metadata.isFromCache || snapshot.exists {
+                    self.remoteAvatarDocumentExists = snapshot.exists
+                }
 
                 let remoteBase64: String
                 if snapshot.exists,
@@ -530,6 +589,7 @@ final class UserProfileSyncService {
                 guard self.shouldApplyIncomingRemoteAvatar(
                     remoteExists: snapshot.exists,
                     remoteBase64: remoteBase64,
+                    isFromCache: snapshot.metadata.isFromCache,
                     hasPendingLocalWrites: snapshot.metadata.hasPendingWrites,
                     forUID: user.uid
                 ) else {
@@ -539,6 +599,29 @@ final class UserProfileSyncService {
                 if snapshot.exists, !remoteBase64.isEmpty {
                     self.applyRemoteAvatar(remoteBase64, forUID: user.uid)
                 } else if !snapshot.exists {
+                    // Guard against pre-write queued `!snapshot.exists` echoes wiping a photo just pushed in this session.
+                    if !self.currentAvatarBase64.isEmpty,
+                       self.lastPushedAvatarBase64 == self.currentAvatarBase64 {
+                        let checkGen = self.localAvatarGeneration
+                        guard let serverSnap = try? await avatarRef.getDocument(source: .server),
+                              self.activeUID == user.uid,
+                              !self.isPushingAvatar,
+                              self.localAvatarGeneration == checkGen,
+                              !Self.hasPendingAvatarUpload(forUID: user.uid) else {
+                            return
+                        }
+                        if serverSnap.exists,
+                           let serverData = serverSnap.data(),
+                           let serverBase64 = serverData["avatarBase64"] as? String,
+                           !serverBase64.isEmpty,
+                           serverBase64.count <= AvatarImageHelper.maxRemoteBase64Length {
+                            self.remoteAvatarDocumentExists = true
+                            self.applyRemoteAvatar(serverBase64, forUID: user.uid)
+                            return
+                        }
+                        guard !serverSnap.exists else { return }
+                    }
+                    self.remoteAvatarDocumentExists = false
                     self.applyRemoteAvatar("", forUID: user.uid)
                 }
             }
@@ -593,9 +676,66 @@ final class UserProfileSyncService {
         }
     }
 
-    // MARK: - Dedicated Profile Avatar Persistence (Local Disk + users/{uid}/media/avatar)
+    // MARK: - Dedicated Profile Avatar Persistence (App Group Disk + Backup + users/{uid}/media/avatar)
 
-    /// Saves the compressed Base64 avatar immediately to the signed-in user's local disk cache and memory,
+    /// Loads, downsamples, and saves a `PhotosPickerItem` inside the app-root `UserProfileSyncService`
+    /// so dismissing or popping `AccountView` mid-import can never cancel or drop the photo save.
+    func importAndSaveAvatar(
+        from item: PhotosPickerItem,
+        for user: AuthUser,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) async -> Result<Bool, AvatarImportError> {
+        isUpdatingAvatar = true
+        defer { isUpdatingAvatar = false }
+
+        do {
+            var resolvedBase64: String?
+            if let picked = try await item.loadTransferable(type: PickedAvatarImage.self) {
+                if let direct = picked.compressedBase64, !direct.isEmpty {
+                    resolvedBase64 = direct
+                } else if let rawData = picked.rawData {
+                    resolvedBase64 = AvatarImageHelper.makeCompressedBase64(from: rawData)
+                }
+            }
+
+            if resolvedBase64 == nil,
+               let fallbackData = try await item.loadTransferable(type: Data.self) {
+                resolvedBase64 = AvatarImageHelper.makeCompressedBase64(from: fallbackData)
+            }
+
+            guard let compressed = resolvedBase64, !compressed.isEmpty else {
+                Self.avatarLogger.error("Avatar import produced empty image output")
+                return .failure(.compressionFailed)
+            }
+
+            Self.avatarLogger.info("Avatar compressed (\(compressed.count, privacy: .public) chars); saving locally & syncing")
+            let syncedRemotely = await updateAvatar(base64: compressed, for: user, in: defaults)
+            return .success(syncedRemotely)
+        } catch {
+            Self.avatarLogger.error("Avatar transferable load failed: \(error.localizedDescription, privacy: .public)")
+            return .failure(.unreadableAsset)
+        }
+    }
+
+    /// Retries any pending offline avatar upload or deletion when the app returns to foreground.
+    func flushPendingAvatarIfNeeded(
+        for user: AuthUser,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) async {
+        guard FirebaseApp.app() != nil, !isPushingAvatar, !isUpdatingAvatar else { return }
+        if Self.hasPendingAvatarDelete(forUID: user.uid, in: defaults) {
+            _ = await removeAvatar(for: user, in: defaults)
+        } else if Self.hasPendingAvatarUpload(forUID: user.uid, in: defaults), !currentAvatarBase64.isEmpty {
+            _ = await pushAvatarToCloud(
+                base64: currentAvatarBase64,
+                for: user,
+                pushGeneration: localAvatarGeneration,
+                in: defaults
+            )
+        }
+    }
+
+    /// Saves the compressed Base64 avatar immediately to the signed-in user's App Group disk cache and memory,
     /// marks it pending cloud upload so no listener snapshot can erase it, then syncs to `users/{uid}/media/avatar`.
     @discardableResult
     func updateAvatar(
@@ -608,19 +748,34 @@ final class UserProfileSyncService {
             return false
         }
 
+        localAvatarGeneration &+= 1
+        let pushGeneration = localAvatarGeneration
+        lastPushedAvatarBase64 = base64
+
         Self.setPendingAvatarDelete(false, forUID: user.uid, in: defaults)
         Self.setPendingAvatarUpload(true, forUID: user.uid, in: defaults)
-        AvatarImageHelper.saveLocalAvatarBase64(
+        let savedLocally = AvatarImageHelper.saveLocalAvatarBase64(
             base64,
             forUID: user.uid,
-            baseDirectory: avatarBaseDirectory
+            baseDirectory: avatarBaseDirectory,
+            defaults: avatarBaseDirectory == nil ? defaults : nil
         )
+        Self.avatarLogger.info("Avatar saved locally (ok=\(savedLocally, privacy: .public), chars=\(base64.count, privacy: .public))")
+
         if activeUID == nil || activeUID == user.uid {
             currentAvatarBase64 = base64
         }
 
-        guard FirebaseApp.app() != nil else { return true }
-        return await pushAvatarToCloud(base64: base64, for: user, in: defaults)
+        guard FirebaseApp.app() != nil else {
+            syncedAvatarGeneration = max(syncedAvatarGeneration, pushGeneration)
+            return true
+        }
+        return await pushAvatarToCloud(
+            base64: base64,
+            for: user,
+            pushGeneration: pushGeneration,
+            in: defaults
+        )
     }
 
     /// Removes the user's custom profile picture from local disk cache, memory, and `users/{uid}/media/avatar`.
@@ -630,17 +785,25 @@ final class UserProfileSyncService {
         in defaults: UserDefaults = SharedStore.defaults,
         avatarBaseDirectory: URL? = nil
     ) async -> Bool {
+        localAvatarGeneration &+= 1
+        let removeGeneration = localAvatarGeneration
+        lastPushedAvatarBase64 = ""
+
         Self.setPendingAvatarUpload(false, forUID: user.uid, in: defaults)
         Self.setPendingAvatarDelete(true, forUID: user.uid, in: defaults)
         AvatarImageHelper.deleteLocalAvatar(
             forUID: user.uid,
-            baseDirectory: avatarBaseDirectory
+            baseDirectory: avatarBaseDirectory,
+            defaults: avatarBaseDirectory == nil ? defaults : nil
         )
         if activeUID == nil || activeUID == user.uid {
             currentAvatarBase64 = ""
         }
 
-        guard FirebaseApp.app() != nil else { return true }
+        guard FirebaseApp.app() != nil else {
+            syncedAvatarGeneration = max(syncedAvatarGeneration, removeGeneration)
+            return true
+        }
 
         isPushingAvatar = true
         syncState = .syncing
@@ -650,17 +813,12 @@ final class UserProfileSyncService {
         let avatarRef = userDocRef.collection("media").document("avatar")
 
         do {
-            let shouldDeleteRemote: Bool
-            if let knownExists = remoteAvatarDocumentExists {
-                shouldDeleteRemote = knownExists
-            } else {
-                let probe = try await avatarRef.getDocument()
-                shouldDeleteRemote = probe.exists
-            }
-            if shouldDeleteRemote {
+            let probe = try await avatarRef.getDocument()
+            if probe.exists {
                 try await avatarRef.delete()
             }
             remoteAvatarDocumentExists = false
+            syncedAvatarGeneration = max(syncedAvatarGeneration, removeGeneration)
             Self.setPendingAvatarDelete(false, forUID: user.uid, in: defaults)
             try? await userDocRef.updateData([
                 "avatarBase64": FieldValue.delete(),
@@ -669,6 +827,7 @@ final class UserProfileSyncService {
             syncState = .synced(.now)
             return true
         } catch {
+            Self.avatarLogger.error("Cloud avatar removal failed: \(error.localizedDescription, privacy: .public)")
             syncState = .error("Cloud avatar removal failed: \(error.localizedDescription)")
             return false
         }
@@ -677,6 +836,7 @@ final class UserProfileSyncService {
     private func pushAvatarToCloud(
         base64: String,
         for user: AuthUser,
+        pushGeneration: UInt64,
         in defaults: UserDefaults = SharedStore.defaults
     ) async -> Bool {
         isPushingAvatar = true
@@ -689,51 +849,63 @@ final class UserProfileSyncService {
             .collection("media")
             .document("avatar")
 
+        let createPayload: [String: Any] = [
+            "uid": user.uid,
+            "avatarBase64": base64,
+            "createdAt": FieldValue.serverTimestamp(),
+            "updatedAt": FieldValue.serverTimestamp(),
+        ]
+        let updatePayload: [String: Any] = [
+            "avatarBase64": base64,
+            "updatedAt": FieldValue.serverTimestamp(),
+        ]
+
         do {
             let shouldUpdateExisting: Bool
             if let knownExists = remoteAvatarDocumentExists {
                 shouldUpdateExisting = knownExists
             } else {
                 let probe = try await avatarRef.getDocument()
-                remoteAvatarDocumentExists = probe.exists
+                if !probe.metadata.isFromCache || probe.exists {
+                    remoteAvatarDocumentExists = probe.exists
+                }
                 shouldUpdateExisting = probe.exists
             }
 
             if shouldUpdateExisting {
                 do {
-                    try await avatarRef.updateData([
-                        "avatarBase64": base64,
-                        "updatedAt": FieldValue.serverTimestamp(),
-                    ])
+                    try await avatarRef.updateData(updatePayload)
                 } catch let nsError as NSError where nsError.domain == FirestoreErrorDomain &&
-                    (nsError.code == FirestoreErrorCode.notFound.rawValue || nsError.code == FirestoreErrorCode.permissionDenied.rawValue) {
-                    let probe = try await avatarRef.getDocument()
-                    if !probe.exists {
-                        try await avatarRef.setData([
-                            "uid": user.uid,
-                            "avatarBase64": base64,
-                            "createdAt": FieldValue.serverTimestamp(),
-                            "updatedAt": FieldValue.serverTimestamp(),
-                        ])
-                    } else {
-                        throw nsError
-                    }
+                    (nsError.code == FirestoreErrorCode.notFound.rawValue ||
+                     nsError.code == FirestoreErrorCode.permissionDenied.rawValue) {
+                    // Document did not actually exist on server yet -> fall back to `create` (`setData`)
+                    try await avatarRef.setData(createPayload)
                 }
             } else {
-                try await avatarRef.setData([
-                    "uid": user.uid,
-                    "avatarBase64": base64,
-                    "createdAt": FieldValue.serverTimestamp(),
-                    "updatedAt": FieldValue.serverTimestamp(),
-                ])
+                do {
+                    try await avatarRef.setData(createPayload)
+                } catch let nsError as NSError where nsError.domain == FirestoreErrorDomain &&
+                    (nsError.code == FirestoreErrorCode.alreadyExists.rawValue ||
+                     nsError.code == FirestoreErrorCode.permissionDenied.rawValue) {
+                    // Document already existed on server (where `createdAt` is immutable) -> fall back to `update` (`updateData`)
+                    try await avatarRef.updateData(updatePayload)
+                }
             }
 
             remoteAvatarDocumentExists = true
-            Self.setPendingAvatarUpload(false, forUID: user.uid, in: defaults)
+            syncedAvatarGeneration = max(syncedAvatarGeneration, pushGeneration)
+            if localAvatarGeneration <= syncedAvatarGeneration {
+                Self.setPendingAvatarUpload(false, forUID: user.uid, in: defaults)
+            }
             Self.setPendingAvatarDelete(false, forUID: user.uid, in: defaults)
             syncState = .synced(.now)
+            Self.avatarLogger.info("Avatar synced to Firestore successfully")
             return true
         } catch {
+            let nsError = error as NSError
+            Self.avatarLogger.error(
+                "Avatar Firestore sync failed (domain=\(nsError.domain, privacy: .public), code=\(nsError.code, privacy: .public)): \(error.localizedDescription, privacy: .public)"
+            )
             syncState = .error("Photo saved on device; cloud sync failed: \(error.localizedDescription)")
             return false
         }

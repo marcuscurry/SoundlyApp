@@ -25,6 +25,8 @@ struct ContentView: View {
     @Environment(SubscriptionManager.self) private var subscriptionManager
     @Environment(\.scenePhase) private var scenePhase
     private var tipStore = OnboardingTipStore.shared
+    private var watchStore = TripWatchStore.shared
+    private var feedbackService = FeedbackService.shared
 
     // `@AppStorage` connects a Swift property to UserDefaults.
     // When the value changes here, SwiftUI writes it to storage automatically.
@@ -155,6 +157,11 @@ struct ContentView: View {
         return stationArrivals.filter { selectedMethod.matches(routeShortName: $0.routeLabel) }
     }
 
+    /// Filters active station alerts to match the selected Link line filter while retaining station-wide notices.
+    private var filteredActiveAlerts: [TransitAlert] {
+        activeAlerts.filter { $0.isRelevant(for: selectedMethod) }
+    }
+
     private var quickStartStations: [TransitStationPair] {
         TransitStation.quickStartStationPairs(
             isLocationAuthorized: locationStore.isAuthorized,
@@ -182,6 +189,7 @@ struct ContentView: View {
     }
 
     var body: some View {
+        @Bindable var bindableFeedback = feedbackService
         // ContentView coordinates app state; each tab owns its own layout in a separate file.
         // `selection` binds the selected tab to `selectedTab`, so code can change tabs too.
         TabView(selection: $selectedTab) {
@@ -196,7 +204,7 @@ struct ContentView: View {
                 selectedTransitMethodRawValue: transitMethodSelectionBinding,
                 selectedMethod: selectedMethod,
                 arrivals: arrivals,
-                activeAlerts: activeAlerts,
+                activeAlerts: filteredActiveAlerts,
                 groupedArrivalSections: groupedArrivalSections,
                 isLoading: isLoading,
                 errorMessage: errorMessage,
@@ -211,6 +219,7 @@ struct ContentView: View {
                     savedRoutes: savedRoutes
                 ),
                 isShowingNearestQuickStart: locationStore.isAuthorized && locationStore.location != nil,
+                locationAuthorizationStatus: locationStore.authorizationStatus,
                 reloadKey: reloadKey,
                 nearbyLineReloadKey: nearbyLineReloadKey,
                 onLoadArrivals: { showLoading in
@@ -255,6 +264,68 @@ struct ContentView: View {
         .preferredColorScheme(
             ProAccessRules.effectiveAppTheme(appThemeRawValue, isPro: subscriptionManager.isPro).colorScheme
         )
+        .overlay(alignment: .top) {
+            VStack(spacing: 8) {
+                if let entryPoint = feedbackService.activeCaptureBannerEntryPoint {
+                    ShakeOrScreenshotFeedbackBanner(
+                        entryPoint: entryPoint,
+                        onTapReport: {
+                            feedbackService.presentFeedbackSheet(
+                                category: .bug,
+                                entryPoint: entryPoint
+                            )
+                        },
+                        onDismiss: {
+                            feedbackService.dismissCaptureBanner()
+                        }
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(.top, 6)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                } else if let toast = feedbackService.confirmationToastMessage {
+                    FeedbackConfirmationToast(message: toast)
+                        .padding(.top, 8)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .animation(.spring(response: 0.34, dampingFraction: 0.82), value: feedbackService.activeCaptureBannerEntryPoint)
+            .animation(.spring(response: 0.32, dampingFraction: 0.84), value: feedbackService.confirmationToastMessage)
+        }
+        .overlay(alignment: .bottom) {
+            if let pendingTrain = watchStore.pendingArrivalFeedback,
+               feedbackService.presentedDraft == nil {
+                WatchedTrainArrivalAccuracyCard(
+                    context: pendingTrain,
+                    submittedRating: watchStore.submittedArrivalFeedbackRating,
+                    isSubmitting: feedbackService.isSubmitting,
+                    onSelectRating: { rating in
+                        submitQuickArrivalAccuracy(rating: rating, context: pendingTrain)
+                    },
+                    onAddNote: { rating in
+                        watchStore.dismissArrivalFeedbackPrompt()
+                        feedbackService.presentFeedbackSheet(
+                            category: .arrivalAccuracy,
+                            topic: rating.displayTitle,
+                            entryPoint: .watchArrivalPrompt,
+                            accuracyRating: rating,
+                            watchedTrain: pendingTrain
+                        )
+                    },
+                    onDismiss: {
+                        watchStore.dismissArrivalFeedbackPrompt()
+                    }
+                )
+                .padding(.horizontal, 14)
+                .padding(.bottom, 58)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.36, dampingFraction: 0.84), value: watchStore.pendingArrivalFeedback?.id)
+        .sheet(item: $bindableFeedback.presentedDraft) { draft in
+            FeedbackSheetView(draft: draft)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
         .onAppear {
             // `onAppear` runs when this root view first appears.
             // It is a good place to repair stored values and load persisted route data.
@@ -263,6 +334,21 @@ struct ContentView: View {
             if let currentPair = selectedStationPair {
                 SharedStore.recordRecentStationID(currentPair.id)
             }
+            watchStore.evaluateArrivalPromptIfArrived()
+        }
+        .task(id: watchedTrainPostBoardingTimerKey) {
+            guard scenePhase == .active,
+                  let watch = watchStore.activeWatch,
+                  let boardingStart = watch.boardingObservedAt else {
+                return
+            }
+            let targetDate = boardingStart.addingTimeInterval(TripWatchStore.postBoardingPromptDwellSeconds + 0.25)
+            let remaining = targetDate.timeIntervalSinceNow
+            if remaining > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(min(remaining, 120) * 1_000_000_000))
+            }
+            guard !Task.isCancelled, scenePhase == .active else { return }
+            watchStore.evaluateArrivalPromptIfArrived()
         }
         .onChange(of: selectedTransitMethodRawValue) {
             ensureProductionTransitMethod()
@@ -339,7 +425,6 @@ struct ContentView: View {
                 _ = tipStore.consumePendingTourNavigation()
                 selectedTab = .favorites
             case .switchToHomeTab:
-                _ = tipStore.consumePendingTourNavigation()
                 selectedTab = .transit
             case .openHomeStationPicker:
                 selectedTab = .transit
@@ -374,13 +459,55 @@ struct ContentView: View {
         while !Task.isCancelled {
             await loadSavedRouteEstimates(showLoading: shouldShowLoading)
             shouldShowLoading = false
-            try? await Task.sleep(nanoseconds: savedRouteRefreshNanoseconds)
+            let sleepNanoseconds: UInt64 = {
+                if let watch = watchStore.activeWatch,
+                   case .savedRoute = watch.source,
+                   watch.boardingObservedAt != nil || watch.arrivalDate.timeIntervalSinceNow <= 180 {
+                    return 8 * 1_000_000_000
+                }
+                return savedRouteRefreshNanoseconds
+            }()
+            try? await Task.sleep(nanoseconds: sleepNanoseconds)
         }
     }
 
     /// Identifies the current home-station request so line switches swap in-memory without re-fetching.
     private var reloadKey: String {
         selectedArrivalStopIDs.joined(separator: ",")
+    }
+
+    /// Activates only AFTER the watched train has actually shown `'Boarding'` at the selected station.
+    private var watchedTrainPostBoardingTimerKey: String {
+        guard scenePhase == .active,
+              let watch = watchStore.activeWatch,
+              let boardingStart = watch.boardingObservedAt else {
+            return "waiting-for-boarding"
+        }
+        return "\(watch.boardingStationName)|\(watch.stableTrainKey)|\(Int(boardingStart.timeIntervalSince1970))"
+    }
+
+    private func submitQuickArrivalAccuracy(
+        rating: ArrivalAccuracyRating,
+        context: WatchedTrainFeedbackContext
+    ) {
+        HapticFeedback.playNotification(type: .success)
+        watchStore.markArrivalFeedbackSubmitted(rating: rating)
+
+        guard let uid = authManager.currentUser?.uid else { return }
+        let isPro = subscriptionManager.isPro
+        Task {
+            try? await feedbackService.submit(
+                uid: uid,
+                category: .arrivalAccuracy,
+                topic: rating.displayTitle,
+                message: "",
+                entryPoint: .watchArrivalPrompt,
+                includeDiagnostics: true,
+                isPro: isPro,
+                accuracyRating: rating,
+                watchedTrain: context
+            )
+        }
     }
 
     /// Identifies the saved-route estimate request so route edits immediately refresh travel times.
@@ -531,20 +658,13 @@ struct ContentView: View {
                 isPro: subscriptionManager.isPro
             )
 
-            // De-duplicate alerts by their ID
-            var uniqueAlerts: [TransitAlert] = []
-            var alertIds: Set<String> = []
-            for alert in fetchedAlerts {
-                if !alertIds.contains(alert.id) {
-                    alertIds.insert(alert.id)
-                    uniqueAlerts.append(alert)
-                }
-            }
+            let uniqueAlerts = TransitAPI.deduplicatedAndSortedAlerts(fetchedAlerts)
             activeAlerts = uniqueAlerts
 
             // A successful refresh clears error/stale state and shares the fresh station snapshot with TransitWidget.
             errorMessage = nil
             isShowingStaleArrivals = false
+            feedbackService.recordApiHealthy()
             let now = Date.now
             lastUpdatedAt = now
             SharedStore.saveStationArrivalsCache(
@@ -566,10 +686,12 @@ struct ContentView: View {
             if stationArrivals.isEmpty {
                 errorMessage = error.localizedDescription
                 isShowingStaleArrivals = false
+                feedbackService.recordApiError(error.localizedDescription)
             } else {
                 // If we already have arrivals (either in memory or from cache), keep showing them and explain that they may be old.
                 errorMessage = "Couldn't refresh live arrivals. Showing the last successful update."
                 isShowingStaleArrivals = true
+                feedbackService.recordApiStaleFallback(reason: error.localizedDescription)
             }
         }
     }

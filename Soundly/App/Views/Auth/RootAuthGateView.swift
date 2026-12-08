@@ -36,11 +36,12 @@ struct RootAuthGateView: View {
                                 tipStore.dismissProWelcomeSheet()
                             }
                         )
-                        .presentationDetents([.height(475), .large])
+                        .presentationDetents([.height(615), .large])
                         .presentationDragIndicator(.visible)
                     }
             }
         }
+        .scrollIndicators(.hidden)
         .animation(.smooth(duration: 0.25), value: authManager.isAuthenticated)
         .preferredColorScheme(
             ProAccessRules.effectiveAppTheme(appThemeRawValue, isPro: subscriptionManager.isPro).colorScheme
@@ -76,7 +77,8 @@ struct RootAuthGateView: View {
         }
         .onChange(of: authManager.currentUser?.uid) { oldUID, newUID in
             if oldUID != nil && oldUID != newUID {
-                TripWatchStore.shared.cancelActiveWatch()
+                TripWatchStore.shared.cancelActiveWatch(clearPendingFeedback: true)
+                FeedbackService.shared.dismissCaptureBanner()
             }
             deferredProWelcomeAfterPaywall = false
             tipStore.syncActiveUser(uid: newUID)
@@ -92,7 +94,8 @@ struct RootAuthGateView: View {
             if let user = authManager.currentUser {
                 await profileSync.bootstrapAndListen(for: user)
             } else {
-                TripWatchStore.shared.cancelActiveWatch()
+                TripWatchStore.shared.cancelActiveWatch(clearPendingFeedback: true)
+                FeedbackService.shared.dismissCaptureBanner()
                 profileSync.stopSync()
             }
         }

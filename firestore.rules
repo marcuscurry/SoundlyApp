@@ -41,6 +41,41 @@ rules_version = '2';
 //   - createdAt: timestamp (required, recent on create, immutable on update)
 //   - updatedAt: timestamp (required, recent on create and update)
 //
+// Collection: feedback
+// Document ID: {feedbackId} (auto-generated ID; write-only client inbox: create-only, no client read/list/update/delete)
+// Required Top-Level Fields:
+//   - uid: string (required, 1..128 chars, must match request.auth.uid) - Submitter Firebase Auth UID
+//   - category: string (required, enum: 'bug' | 'transit_data' | 'feature' | 'arrival_accuracy')
+//   - topic: string (required, 1..80 chars) - Quick topic tag or summary topic
+//   - message: string (required, 0..2000 chars; must be >= 1 char unless category == 'arrival_accuracy')
+//   - entryPoint: string (required, enum: 'settings_card' | 'shake_banner' | 'screenshot_banner' | 'watch_arrival_prompt')
+//   - environment: string (required, enum: 'debug' | 'testflight' | 'app_store')
+//   - includeDiagnostics: bool (required; true requires 'diagnostics' map, false forbids 'diagnostics' map)
+//   - createdAt: timestamp (required, recent within last 5 minutes / FieldValue.serverTimestamp())
+// Optional Top-Level Fields (validated strictly when present):
+//   - accuracyRating: string (optional, enum: 'on_time' | 'early' | 'late' | 'no_show')
+//   - diagnostics: map (optional, present iff includeDiagnostics == true; exact keys required & allowed):
+//       * appVersion: string (1..32 chars)
+//       * buildNumber: string (1..32 chars)
+//       * iosVersion: string (1..32 chars)
+//       * deviceModel: string (1..64 chars)
+//       * isPro: bool
+//       * selectedStationID: string (0..80 chars)
+//       * selectedStationName: string (0..80 chars)
+//       * transitFilter: string (0..32 chars)
+//       * lastApiStatus: string (1..120 chars)
+//   - watchedTrain: map (optional; exact keys required & allowed when present):
+//       * boardingStationName: string (1..80 chars)
+//       * lineLabel: string (1..32 chars)
+//       * headsign: string (0..80 chars)
+//       * tripID: string (0..80 chars)
+//       * vehicleID: string (0..40 chars)
+//       * scheduledArrivalTimeMs: int (>= 0)
+//       * predictedArrivalTimeMs: int (>= 0)
+//       * expectedArrivalTimeMs: int (>= 0)
+//       * promptedAtTimeMs: int (>= 0)
+//       * isRealtimePredicted: bool
+//
 // ===============================================================
 
 service cloud.firestore {
@@ -127,6 +162,16 @@ service cloud.firestore {
       return time is timestamp &&
         time > request.time - duration.value(5, 'm') &&
         time <= request.time;
+    }
+
+    function isStringOfLength(val, minLen, maxLen) {
+      return val is string &&
+        val.size() >= minLen &&
+        val.size() <= maxLen;
+    }
+
+    function isNonNegativeInt(val) {
+      return val is int && val >= 0;
     }
 
     // ===============================================================
@@ -227,6 +272,134 @@ service cloud.firestore {
         isRecent(data.updatedAt);
     }
 
+    function requiredFeedbackFields() {
+      return [
+        'uid',
+        'category',
+        'topic',
+        'message',
+        'entryPoint',
+        'environment',
+        'includeDiagnostics',
+        'createdAt'
+      ];
+    }
+
+    function allowedFeedbackFields() {
+      return [
+        'uid',
+        'category',
+        'topic',
+        'message',
+        'entryPoint',
+        'environment',
+        'includeDiagnostics',
+        'createdAt',
+        'accuracyRating',
+        'diagnostics',
+        'watchedTrain'
+      ];
+    }
+
+    function feedbackDiagnosticsFields() {
+      return [
+        'appVersion',
+        'buildNumber',
+        'iosVersion',
+        'deviceModel',
+        'isPro',
+        'selectedStationID',
+        'selectedStationName',
+        'transitFilter',
+        'lastApiStatus'
+      ];
+    }
+
+    function isValidFeedbackDiagnosticsMap(diag) {
+      return diag is map &&
+        diag.keys().hasAll(feedbackDiagnosticsFields()) &&
+        diag.keys().hasOnly(feedbackDiagnosticsFields()) &&
+        isStringOfLength(diag.appVersion, 1, 32) &&
+        isStringOfLength(diag.buildNumber, 1, 32) &&
+        isStringOfLength(diag.iosVersion, 1, 32) &&
+        isStringOfLength(diag.deviceModel, 1, 64) &&
+        diag.isPro is bool &&
+        isStringOfLength(diag.selectedStationID, 0, 80) &&
+        isStringOfLength(diag.selectedStationName, 0, 80) &&
+        isStringOfLength(diag.transitFilter, 0, 32) &&
+        isStringOfLength(diag.lastApiStatus, 1, 120);
+    }
+
+    function isValidOptionalFeedbackDiagnostics(data) {
+      return !('diagnostics' in data) ||
+        isValidFeedbackDiagnosticsMap(data.diagnostics);
+    }
+
+    function watchedTrainFeedbackFields() {
+      return [
+        'boardingStationName',
+        'lineLabel',
+        'headsign',
+        'tripID',
+        'vehicleID',
+        'scheduledArrivalTimeMs',
+        'predictedArrivalTimeMs',
+        'expectedArrivalTimeMs',
+        'promptedAtTimeMs',
+        'isRealtimePredicted'
+      ];
+    }
+
+    function isValidWatchedTrainMap(train) {
+      return train is map &&
+        train.keys().hasAll(watchedTrainFeedbackFields()) &&
+        train.keys().hasOnly(watchedTrainFeedbackFields()) &&
+        isStringOfLength(train.boardingStationName, 1, 80) &&
+        isStringOfLength(train.lineLabel, 1, 32) &&
+        isStringOfLength(train.headsign, 0, 80) &&
+        isStringOfLength(train.tripID, 0, 80) &&
+        isStringOfLength(train.vehicleID, 0, 40) &&
+        isNonNegativeInt(train.scheduledArrivalTimeMs) &&
+        isNonNegativeInt(train.predictedArrivalTimeMs) &&
+        isNonNegativeInt(train.expectedArrivalTimeMs) &&
+        isNonNegativeInt(train.promptedAtTimeMs) &&
+        train.isRealtimePredicted is bool;
+    }
+
+    function isValidOptionalWatchedTrain(data) {
+      return !('watchedTrain' in data) ||
+        isValidWatchedTrainMap(data.watchedTrain);
+    }
+
+    function isValidOptionalAccuracyRating(data) {
+      return !('accuracyRating' in data) ||
+        (data.accuracyRating is string &&
+         data.accuracyRating in ['on_time', 'early', 'late', 'no_show']);
+    }
+
+    function isValidFeedbackSubmission(data) {
+      return isAuthenticated() &&
+        data.keys().hasAll(requiredFeedbackFields()) &&
+        data.keys().hasOnly(allowedFeedbackFields()) &&
+        isStringOfLength(data.uid, 1, 128) &&
+        data.uid == request.auth.uid &&
+        data.category is string &&
+        data.category in ['bug', 'transit_data', 'feature', 'arrival_accuracy'] &&
+        isStringOfLength(data.topic, 1, 80) &&
+        isStringOfLength(data.message, 0, 2000) &&
+        (data.category == 'arrival_accuracy' || data.message.size() >= 1) &&
+        data.entryPoint is string &&
+        data.entryPoint in ['settings_card', 'shake_banner', 'screenshot_banner', 'watch_arrival_prompt'] &&
+        data.environment is string &&
+        data.environment in ['debug', 'testflight', 'app_store'] &&
+        data.includeDiagnostics is bool &&
+        (data.includeDiagnostics ? ('diagnostics' in data) : !('diagnostics' in data)) &&
+        isRecent(data.createdAt) &&
+        isValidOptionalAccuracyRating(data) &&
+        isValidOptionalFeedbackDiagnostics(data) &&
+        isValidOptionalWatchedTrain(data);
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -265,6 +438,15 @@ service cloud.firestore {
         isValidUserAvatar(request.resource.data, userId);
 
       allow delete: if isOwner(userId) && isDocOwner();
+    }
+
+    match /feedback/{feedbackId} {
+      allow get, list, update, delete: if false;
+
+      allow create: if isAuthenticated() &&
+        uidUnchanged() &&
+        isValidFeedbackSubmission(request.resource.data) &&
+        isRecent(request.resource.data.createdAt);
     }
 
     match /{document=**} {

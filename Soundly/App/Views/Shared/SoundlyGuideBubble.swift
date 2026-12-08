@@ -10,28 +10,64 @@ enum GuidePointerAlignment: Sendable {
     case leading
     case center
     case trailing
+    case farTrailing
 
     var horizontalFraction: CGFloat {
         switch self {
         case .leading:
-            return 0.18
+            return 0.22
         case .center:
             return 0.50
         case .trailing:
-            return 0.84
+            return 0.80
+        case .farTrailing:
+            return 0.91
         }
     }
 }
 
-/// Option A: Anchored Liquid Glass Callout Bubble with a directional pointer arrow,
-/// optional guided-tour step indicator (`Step 1 of 4` + progress dots + `Skip tour` / `Next`),
-/// and inline `Text` composition support for exact SF Symbols (e.g. `arrow.left.arrow.right`).
+/// Structured feature bullet row rendered inside `SoundlyGuideBubble` for multi-feature steps.
+struct GuideHighlightItem: Identifiable {
+    let id: String
+    let systemImage: String
+    let title: String
+    let detailText: Text
+
+    init(
+        id: String? = nil,
+        systemImage: String,
+        title: String,
+        detail: String
+    ) {
+        self.id = id ?? title
+        self.systemImage = systemImage
+        self.title = title
+        self.detailText = Text(detail)
+    }
+
+    init(
+        id: String? = nil,
+        systemImage: String,
+        title: String,
+        detailText: Text
+    ) {
+        self.id = id ?? title
+        self.systemImage = systemImage
+        self.title = title
+        self.detailText = detailText
+    }
+}
+
+/// Anchored Liquid Glass Callout Bubble with a directional pointer arrow,
+/// structured guided-tour header & footer (`Step 1 of 4` + progress capsules + `Skip tour` / `Next`),
+/// optional highlight items, and full multi-line wrapping so text is never truncated.
 struct SoundlyGuideBubble: View {
     let title: String
     let messageText: Text
     let systemImage: String
     var tint: Color = .accentColor
     var badgeText: String? = nil
+    var highlights: [GuideHighlightItem] = []
     var stepIndex: Int? = nil
     var totalSteps: Int? = nil
     var pointerEdge: GuidePointerEdge = .top
@@ -52,6 +88,7 @@ struct SoundlyGuideBubble: View {
         systemImage: String,
         tint: Color = .accentColor,
         badgeText: String? = nil,
+        highlights: [GuideHighlightItem] = [],
         stepIndex: Int? = nil,
         totalSteps: Int? = nil,
         pointerEdge: GuidePointerEdge = .top,
@@ -65,6 +102,7 @@ struct SoundlyGuideBubble: View {
         self.systemImage = systemImage
         self.tint = tint
         self.badgeText = badgeText
+        self.highlights = highlights
         self.stepIndex = stepIndex
         self.totalSteps = totalSteps
         self.pointerEdge = pointerEdge
@@ -80,6 +118,7 @@ struct SoundlyGuideBubble: View {
         systemImage: String,
         tint: Color = .accentColor,
         badgeText: String? = nil,
+        highlights: [GuideHighlightItem] = [],
         stepIndex: Int? = nil,
         totalSteps: Int? = nil,
         pointerEdge: GuidePointerEdge = .top,
@@ -93,6 +132,7 @@ struct SoundlyGuideBubble: View {
         self.systemImage = systemImage
         self.tint = tint
         self.badgeText = badgeText
+        self.highlights = highlights
         self.stepIndex = stepIndex
         self.totalSteps = totalSteps
         self.pointerEdge = pointerEdge
@@ -109,6 +149,11 @@ struct SoundlyGuideBubble: View {
         return false
     }
 
+    private var isFinalGuidedStep: Bool {
+        guard isGuidedStep, let stepIndex, let totalSteps else { return false }
+        return stepIndex == totalSteps
+    }
+
     var body: some View {
         let bubbleShape = GuideCalloutBubbleShape(
             cornerRadius: cornerRadius,
@@ -118,59 +163,113 @@ struct SoundlyGuideBubble: View {
             pointerHeight: pointerHeight
         )
 
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 11) {
             if isGuidedStep, let stepIndex, let totalSteps {
                 HStack(spacing: 8) {
-                    Text("STEP \(stepIndex) OF \(totalSteps)")
-                        .font(.system(size: 10, weight: .heavy, design: .rounded))
-                        .tracking(0.6)
+                    Text("QUICK START · STEP \(stepIndex) OF \(totalSteps)")
+                        .font(.system(size: 10.5, weight: .heavy, design: .rounded))
+                        .tracking(0.5)
                         .foregroundStyle(tint)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                    Spacer(minLength: 6)
 
                     HStack(spacing: 4) {
                         ForEach(1...totalSteps, id: \.self) { idx in
                             Capsule()
-                                .fill(idx == stepIndex ? tint : tint.opacity(0.24))
-                                .frame(width: idx == stepIndex ? 14 : 6, height: 4.5)
+                                .fill(idx <= stepIndex ? tint : tint.opacity(0.22))
+                                .frame(width: idx == stepIndex ? 16 : 6, height: 5)
                         }
                     }
-
-                    Spacer(minLength: 4)
-
-                    if let onSkipTour {
-                        Button {
-                            HapticFeedback.playImpact(style: .light)
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                                onSkipTour()
-                            }
-                        } label: {
-                            Text("Skip tour")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Skip guided tutorial")
-                    }
+                    .fixedSize(horizontal: true, vertical: false)
                 }
             }
 
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .top, spacing: 11) {
                 ZStack {
-                    Circle()
-                        .fill(tint.opacity(colorScheme == .dark ? 0.24 : 0.16))
-                        .frame(width: 26, height: 26)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(tint.opacity(colorScheme == .dark ? 0.24 : 0.15))
+                        .frame(width: 32, height: 32)
                     Image(systemName: systemImage)
-                        .font(.system(size: 12, weight: .bold))
+                        .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(tint)
                 }
 
-                Text(title)
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(title)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
 
-                if let badgeText {
-                    ProFeatureBadge(title: badgeText)
+                        if let badgeText {
+                            ProFeatureBadge(title: badgeText)
+                                .fixedSize()
+                        }
+                    }
+
+                    messageText
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .lineSpacing(2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if !highlights.isEmpty {
+                VStack(alignment: .leading, spacing: 9) {
+                    ForEach(highlights) { item in
+                        HStack(alignment: .top, spacing: 9) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(tint.opacity(colorScheme == .dark ? 0.22 : 0.13))
+                                    .frame(width: 24, height: 24)
+                                Image(systemName: item.systemImage)
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(tint)
+                            }
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title)
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+
+                                item.detailText
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .lineSpacing(1.5)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .padding(11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.045),
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
+            }
+
+            HStack(alignment: .center, spacing: 12) {
+                if let onSkipTour, !isFinalGuidedStep {
+                    Button {
+                        HapticFeedback.playImpact(style: .light)
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                            onSkipTour()
+                        }
+                    } label: {
+                        Text("Skip guide")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityLabel("Skip quick-start guide")
                 }
 
                 Spacer(minLength: 4)
@@ -181,37 +280,32 @@ struct SoundlyGuideBubble: View {
                         onDismiss()
                     }
                 } label: {
-                    HStack(spacing: 3) {
+                    HStack(spacing: 4) {
                         Text(actionTitle)
                             .font(.caption.weight(.bold))
-                        if isGuidedStep, let stepIndex, let totalSteps, stepIndex < totalSteps {
-                            Image(systemName: "chevron.right")
+                        if isGuidedStep, let stepIndex, let totalSteps {
+                            Image(systemName: stepIndex < totalSteps ? "chevron.right" : "checkmark")
                                 .font(.system(size: 9.5, weight: .heavy))
                         }
                     }
                     .foregroundStyle(isGuidedStep ? Color.white : tint)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 5.5)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
                     .background(
                         isGuidedStep
                             ? tint
                             : tint.opacity(colorScheme == .dark ? 0.20 : 0.13),
                         in: Capsule()
                     )
+                    .fixedSize(horizontal: true, vertical: false)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(actionTitle): \(title)")
             }
-
-            messageText
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .lineSpacing(1.5)
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 12 + (pointerEdge == .top ? pointerHeight : 0))
-        .padding(.bottom, 12 + (pointerEdge == .bottom ? pointerHeight : 0))
+        .padding(.horizontal, 15)
+        .padding(.top, 13 + (pointerEdge == .top ? pointerHeight : 0))
+        .padding(.bottom, 13 + (pointerEdge == .bottom ? pointerHeight : 0))
         .background {
             ZStack {
                 bubbleShape
@@ -362,7 +456,7 @@ private struct GuideCalloutBubbleShape: Shape {
     }
 }
 
-// MARK: - Option A: Celebratory "Soundly Pro Pass Unlocked" Half-Sheet
+// MARK: - Celebratory "Soundly Pro Pass Unlocked" Quick-Start Half-Sheet
 
 struct SoundlyProWelcomePassSheet: View {
     let activePlan: ProPlanKind
@@ -372,12 +466,13 @@ struct SoundlyProWelcomePassSheet: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        ScrollView {
+        ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 18) {
                 // Commuter Pass Header Hero
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 8) {
                         ProFeatureBadge(title: "PRO PASS UNLOCKED ✦")
+                            .fixedSize()
 
                         Spacer()
 
@@ -392,13 +487,14 @@ struct SoundlyProWelcomePassSheet: View {
                                 .background(Color.primary.opacity(0.08), in: Circle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Close Pro welcome guide")
+                        .accessibilityLabel("Close Pro quick-start guide")
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Your Pro Commuter Toolkit Is Live")
                             .font(.title3.bold())
                             .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
 
                         Text("\(activePlan.displayName) is active. Tap any Pro tool below to try or customize it right away.")
                             .font(.footnote)
@@ -450,7 +546,7 @@ struct SoundlyProWelcomePassSheet: View {
 
                     quickActionRow(
                         title: "Home Screen Meridian Widgets",
-                        subtitle: "Style your Ogive, Aero, or Vector bullet nose & add the widget.",
+                        subtitle: "Style your Ogive, Aero, or Vector bullet nose and pin the widget.",
                         actionLabel: "Style",
                         systemImage: "tram.fill",
                         tint: .accentColor
@@ -459,15 +555,35 @@ struct SoundlyProWelcomePassSheet: View {
                     }
 
                     quickActionRow(
-                        title: "Up to 10 Routes, Emojis & Ride Stats",
-                        subtitle: "Personalize routes with custom emojis and view your Station Leaderboard.",
+                        title: "10 Saved Routes, Rail Map & Stats",
+                        subtitle: "Swipe custom-emoji routes on the interactive rail map and view Ride Stats.",
                         actionLabel: "Open",
-                        systemImage: "point.topleft.down.curvedto.point.bottomright.up",
+                        systemImage: "map.fill",
                         tint: .green
                     ) {
                         onSelectAction(.openRoutesAndCustomIcons)
                     }
                 }
+
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "bubble.left.and.exclamationmark.bubble.right.fill")
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(.indigo)
+                        .padding(.top, 1)
+
+                    Text("Spotted an off ETA or bug? Shake your iPhone, rate watched-train accuracy on arrival, or visit Settings → Feedback & Bug Report anytime.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .lineSpacing(1.5)
+                }
+                .padding(.horizontal, 13)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.045),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                )
 
                 Button {
                     HapticFeedback.playImpact(style: .light)
@@ -500,7 +616,7 @@ struct SoundlyProWelcomePassSheet: View {
             HapticFeedback.playImpact(style: .light)
             action()
         } label: {
-            HStack(spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .fill(tint.opacity(0.15))
@@ -510,19 +626,18 @@ struct SoundlyProWelcomePassSheet: View {
                         .foregroundStyle(tint)
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(title)
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
+                        .lineSpacing(1.5)
                 }
-
-                Spacer(minLength: 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 HStack(spacing: 3) {
                     Text(actionLabel)
@@ -531,11 +646,12 @@ struct SoundlyProWelcomePassSheet: View {
                         .font(.system(size: 10, weight: .bold))
                 }
                 .foregroundStyle(.tint)
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 11)
                 .padding(.vertical, 6)
                 .background(Color.accentColor.opacity(0.14), in: Capsule())
+                .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(13)
+            .padding(14)
             .background(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .fill(Color(.secondarySystemBackground))

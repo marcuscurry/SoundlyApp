@@ -40,6 +40,8 @@ final class TripWatchStore {
         let lineLabel: String
         var arrivalDate: Date
         var watchedArrival: Arrival
+        /// Non-nil only once the watched train has actually displayed `'Boarding'` at `boardingStationName`.
+        var boardingObservedAt: Date? = nil
     }
 
     struct DepartureNotificationPlan: Equatable {
@@ -49,24 +51,53 @@ final class TripWatchStore {
     }
 
     static let shared = TripWatchStore()
+    /// Maximum window after a watched train showed `'Boarding'` during which we still ask about timing accuracy.
+    static let arrivalFeedbackMaxPromptAgeSeconds: TimeInterval = 45 * 60
+    /// Platform dwell duration after `'Boarding'` first appears before prompting if the train is still holding at the platform.
+    static let postBoardingPromptDwellSeconds: TimeInterval = 25
+    private static let maxStoredPromptedTrainIDs = 30
+
+    private struct PersistedWatchSnapshot: Codable, Equatable {
+        let context: WatchedTrainFeedbackContext
+        let boardingObservedAtTimeMs: Int64?
+    }
 
     private(set) var activeWatch: ActiveWatch?
     private(set) var notificationPermissionWarning: String?
+    /// Populated once a watched/notified train reaches its station arrival time so the UI can ask about accuracy.
+    private(set) var pendingArrivalFeedback: WatchedTrainFeedbackContext?
+    /// Holds the 1-tap rating briefly so the card can offer an optional "Add Note" action before dismissing.
+    private(set) var submittedArrivalFeedbackRating: ArrivalAccuracyRating?
+
     @ObservationIgnored private let performSystemSideEffects: Bool
+    @ObservationIgnored private let persistArrivalFeedbackState: Bool
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let notificationDelegate = ForegroundNotificationDelegate()
+    @ObservationIgnored private var promptedTrainIDs: Set<String> = []
+    @ObservationIgnored private var feedbackConfirmationDismissTask: Task<Void, Never>?
 
     init(
         performSystemSideEffects: Bool = true,
-        defaults: UserDefaults = SharedStore.defaults
+        defaults: UserDefaults = SharedStore.defaults,
+        persistArrivalFeedbackState: Bool? = nil
     ) {
         self.performSystemSideEffects = performSystemSideEffects
         self.defaults = defaults
+        let shouldPersist = persistArrivalFeedbackState ?? performSystemSideEffects
+        self.persistArrivalFeedbackState = shouldPersist
+
+        if shouldPersist {
+            let savedIDs = defaults.stringArray(forKey: SharedStore.promptedWatchedTrainIDsKey) ?? []
+            self.promptedTrainIDs = Set(savedIDs)
+        }
 
         if performSystemSideEffects {
             UNUserNotificationCenter.current().delegate = notificationDelegate
             LiveActivityManager.shared.onActivityEndedNaturally = { [weak self] in
                 self?.handleNaturalLiveActivityEnd()
+            }
+            LiveActivityManager.shared.onTrackedTrainTelemetryUpdated = { [weak self] arrival, stationName, now in
+                self?.ingestLiveTelemetry(arrival: arrival, stationName: stationName, now: now)
             }
         }
     }
@@ -113,6 +144,7 @@ final class TripWatchStore {
         let requestID = "soundly-home-watch-\(stationName)-\(arrival.stableWatchKey)"
         let lineLabel = arrival.transitMethod?.rawValue ?? arrival.routeLabel
         let headsignShort = TransitActivityAttributes.compactStationTitle(arrival.tripHeadsign)
+        let now = Date.now
         activeWatch = ActiveWatch(
             source: .home(stationName: stationName, transitMethod: arrival.transitMethod),
             stableTrainKey: arrival.stableWatchKey,
@@ -120,9 +152,11 @@ final class TripWatchStore {
             headerTitle: "\(lineLabel) to \(headsignShort)",
             boardingStationName: stationName,
             lineLabel: lineLabel,
-            arrivalDate: arrival.clampedArrivalDate(),
-            watchedArrival: arrival
+            arrivalDate: arrival.clampedArrivalDate(now: now),
+            watchedArrival: arrival,
+            boardingObservedAt: arrival.isShowingBoarding(atStationNamed: stationName, now: now) ? now : nil
         )
+        persistActiveWatchSnapshot()
 
         guard performSystemSideEffects else { return }
 
@@ -165,6 +199,7 @@ final class TripWatchStore {
         cancelActiveWatch()
 
         let requestID = "soundly-watch-\(route.id)-\(arrival.stableWatchKey)"
+        let now = Date.now
         activeWatch = ActiveWatch(
             source: .savedRoute(routeID: route.id, routeSignature: route.stateSignature),
             stableTrainKey: arrival.stableWatchKey,
@@ -172,9 +207,11 @@ final class TripWatchStore {
             headerTitle: route.title,
             boardingStationName: route.originStationID,
             lineLabel: route.transitMethod.rawValue,
-            arrivalDate: arrival.clampedArrivalDate(),
-            watchedArrival: arrival
+            arrivalDate: arrival.clampedArrivalDate(now: now),
+            watchedArrival: arrival,
+            boardingObservedAt: arrival.isShowingBoarding(atStationNamed: route.originStationID, now: now) ? now : nil
         )
+        persistActiveWatchSnapshot()
 
         guard performSystemSideEffects else { return }
 
@@ -206,7 +243,7 @@ final class TripWatchStore {
         }
     }
 
-    func cancelActiveWatch() {
+    func cancelActiveWatch(clearPendingFeedback: Bool = false) {
         if let existing = activeWatch {
             if performSystemSideEffects {
                 if let notificationID = existing.notificationRequestID {
@@ -215,6 +252,10 @@ final class TripWatchStore {
                 LiveActivityManager.shared.stopAllActivities()
             }
             activeWatch = nil
+        }
+        clearPersistedWatchSnapshot()
+        if clearPendingFeedback {
+            dismissArrivalFeedbackPrompt()
         }
     }
 
@@ -229,8 +270,7 @@ final class TripWatchStore {
         guard let current = activeWatch else { return }
         guard case .home(let watchedStation, let watchedTrainMethod) = current.source else { return }
 
-        let graceSeconds = SharedStore.effectiveLiveActivityDismissDelaySeconds(in: defaults)
-        if !isPro || watchedStation != stationName || now.timeIntervalSince(current.arrivalDate) >= max(graceSeconds, 1) {
+        if !isPro || watchedStation != stationName {
             cancelActiveWatch()
             return
         }
@@ -243,6 +283,8 @@ final class TripWatchStore {
             return
         }
 
+        let graceSeconds = SharedStore.effectiveLiveActivityDismissDelaySeconds(in: defaults)
+
         if let updated = arrivals.first(where: { $0.stableWatchKey == current.stableTrainKey }) {
             let stabilized = LiveActivityManager.stabilizedWatchTiming(
                 for: updated,
@@ -254,6 +296,10 @@ final class TripWatchStore {
             if deltaSeconds >= 15 {
                 activeWatch?.arrivalDate = stabilized.arrivalDate
             }
+
+            updateBoardingObservationAndPromptIfReady(latestArrival: updated, now: now)
+            persistActiveWatchSnapshot()
+
             if performSystemSideEffects && isPro {
                 LiveActivityManager.shared.syncActiveActivity(
                     with: updated,
@@ -271,6 +317,27 @@ final class TripWatchStore {
                     )
                 }
             }
+
+            if let latestWatch = activeWatch,
+               latestWatch.boardingObservedAt != nil,
+               !updated.isShowingBoarding(atStationNamed: watchedStation, now: now),
+               now.timeIntervalSince(latestWatch.arrivalDate) >= max(graceSeconds, 1) {
+                cancelActiveWatch()
+            } else if let latestWatch = activeWatch,
+                      now.timeIntervalSince(latestWatch.arrivalDate) >= Self.arrivalFeedbackMaxPromptAgeSeconds {
+                cancelActiveWatch()
+            }
+        } else {
+            // The watched train is no longer on the upcoming/boarding board (e.g., finished boarding and departed).
+            updateBoardingObservationAndPromptIfReady(latestArrival: nil, now: now)
+
+            if current.boardingObservedAt != nil {
+                if graceSeconds <= 0 || now.timeIntervalSince(current.arrivalDate) >= graceSeconds {
+                    cancelActiveWatch()
+                }
+            } else if now.timeIntervalSince(current.arrivalDate) >= max(graceSeconds, 1) {
+                cancelActiveWatch()
+            }
         }
     }
 
@@ -283,16 +350,19 @@ final class TripWatchStore {
         now: Date = .now
     ) {
         guard let current = activeWatch else { return }
-
         let graceSeconds = SharedStore.effectiveLiveActivityDismissDelaySeconds(in: defaults)
-        if now.timeIntervalSince(current.arrivalDate) >= max(graceSeconds, 1) {
-            cancelActiveWatch()
-            return
-        }
 
         switch current.source {
         case .home:
             if !isPro {
+                cancelActiveWatch()
+                return
+            }
+            evaluateArrivalPromptIfArrived(now: now)
+            if current.boardingObservedAt != nil,
+               now.timeIntervalSince(current.arrivalDate) >= max(graceSeconds, 1) {
+                cancelActiveWatch()
+            } else if now.timeIntervalSince(current.arrivalDate) >= Self.arrivalFeedbackMaxPromptAgeSeconds {
                 cancelActiveWatch()
             }
 
@@ -303,33 +373,65 @@ final class TripWatchStore {
                 return
             }
 
-            if let est = estimates[routeID],
-               est.matches(liveRoute),
-               let updatedTrain = est.upcomingArrivals.first(where: { $0.stableWatchKey == current.stableTrainKey }) {
-                let stabilized = LiveActivityManager.stabilizedWatchTiming(
-                    for: updatedTrain,
-                    previousArrivalDate: current.arrivalDate,
-                    now: now
-                )
-                activeWatch?.watchedArrival = updatedTrain
-                if performSystemSideEffects && isPro {
-                    LiveActivityManager.shared.syncActiveActivity(
-                        with: updatedTrain,
-                        stationName: liveRoute.originStationID
+            if let est = estimates[routeID], est.matches(liveRoute) {
+                if let updatedTrain = est.upcomingArrivals.first(where: { $0.stableWatchKey == current.stableTrainKey }) {
+                    let stabilized = LiveActivityManager.stabilizedWatchTiming(
+                        for: updatedTrain,
+                        previousArrivalDate: current.arrivalDate,
+                        now: now
                     )
-                }
-                if abs(stabilized.arrivalDate.timeIntervalSince(current.arrivalDate)) >= 30 {
-                    activeWatch?.arrivalDate = stabilized.arrivalDate
-                    if performSystemSideEffects, let reqID = current.notificationRequestID {
-                        Task { [weak self] in
-                            await self?.scheduleDepartureNotification(
-                                requestID: reqID,
-                                arrival: updatedTrain,
-                                route: liveRoute,
-                                isPro: isPro
-                            )
+                    activeWatch?.watchedArrival = updatedTrain
+                    if performSystemSideEffects && isPro {
+                        LiveActivityManager.shared.syncActiveActivity(
+                            with: updatedTrain,
+                            stationName: liveRoute.originStationID
+                        )
+                    }
+                    if abs(stabilized.arrivalDate.timeIntervalSince(current.arrivalDate)) >= 30 {
+                        activeWatch?.arrivalDate = stabilized.arrivalDate
+                        if performSystemSideEffects, let reqID = current.notificationRequestID {
+                            Task { [weak self] in
+                                await self?.scheduleDepartureNotification(
+                                    requestID: reqID,
+                                    arrival: updatedTrain,
+                                    route: liveRoute,
+                                    isPro: isPro
+                                )
+                            }
                         }
                     }
+                    updateBoardingObservationAndPromptIfReady(latestArrival: updatedTrain, now: now)
+                    persistActiveWatchSnapshot()
+
+                    if let latestWatch = activeWatch,
+                       latestWatch.boardingObservedAt != nil,
+                       !updatedTrain.isShowingBoarding(atStationNamed: liveRoute.originStationID, now: now),
+                       now.timeIntervalSince(latestWatch.arrivalDate) >= max(graceSeconds, 1) {
+                        cancelActiveWatch()
+                        return
+                    } else if let latestWatch = activeWatch,
+                              now.timeIntervalSince(latestWatch.arrivalDate) >= Self.arrivalFeedbackMaxPromptAgeSeconds {
+                        cancelActiveWatch()
+                        return
+                    }
+                } else {
+                    // Estimate refreshed for this route and the watched train is no longer upcoming/boarding (departed).
+                    updateBoardingObservationAndPromptIfReady(latestArrival: nil, now: now)
+                    if current.boardingObservedAt != nil {
+                        if graceSeconds <= 0 || now.timeIntervalSince(current.arrivalDate) >= graceSeconds {
+                            cancelActiveWatch()
+                            return
+                        }
+                    } else if now.timeIntervalSince(current.arrivalDate) >= max(graceSeconds, 1) {
+                        cancelActiveWatch()
+                        return
+                    }
+                }
+            } else {
+                evaluateArrivalPromptIfArrived(now: now)
+                if now.timeIntervalSince(current.arrivalDate) >= max(graceSeconds, 120) {
+                    cancelActiveWatch()
+                    return
                 }
             }
 
@@ -339,13 +441,256 @@ final class TripWatchStore {
         }
     }
 
-    /// Checks expiration immediately when returning to foreground even before network refreshes finish.
+    /// Ingests live 12-second telemetry from `LiveActivityManager` so `'Boarding'` at the selected station
+    /// is recorded even when the user is viewing another tab or Lock Screen Live Activity.
+    func ingestLiveTelemetry(arrival: Arrival, stationName: String, now: Date = .now) {
+        guard let current = activeWatch else { return }
+        let targetCompact = TransitActivityAttributes.compactStationTitle(current.boardingStationName)
+        let incomingCompact = TransitActivityAttributes.compactStationTitle(stationName)
+        guard targetCompact == incomingCompact,
+              arrival.stableWatchKey == current.stableTrainKey else {
+            return
+        }
+
+        let stabilized = LiveActivityManager.stabilizedWatchTiming(
+            for: arrival,
+            previousArrivalDate: current.arrivalDate,
+            now: now
+        )
+        activeWatch?.watchedArrival = arrival
+        if abs(stabilized.arrivalDate.timeIntervalSince(current.arrivalDate)) >= 15 {
+            activeWatch?.arrivalDate = stabilized.arrivalDate
+        }
+        updateBoardingObservationAndPromptIfReady(latestArrival: arrival, now: now)
+        persistActiveWatchSnapshot()
+    }
+
+    /// Checks post-boarding prompt eligibility and expiration when returning to foreground.
     func expireIfPastArrival(now: Date = .now) {
+        evaluateArrivalPromptIfArrived(now: now)
         guard let current = activeWatch else { return }
         let graceSeconds = SharedStore.effectiveLiveActivityDismissDelaySeconds(in: defaults)
-        if now.timeIntervalSince(current.arrivalDate) >= max(graceSeconds, 1) {
+        if current.boardingObservedAt != nil {
+            if now.timeIntervalSince(current.arrivalDate) >= max(graceSeconds, 1) {
+                cancelActiveWatch()
+            }
+        } else if now.timeIntervalSince(current.arrivalDate) >= max(graceSeconds, 180) {
+            // Do not nuke an active watch 1s past ETA before the foreground poll can observe `'Boarding'`;
+            // only clean up un-boarded watches after a 3-minute offline window.
             cancelActiveWatch()
         }
+    }
+
+    // MARK: - Watched Train Arrival Accuracy Prompt (Strictly Post-Boarding)
+
+    /// Evaluates whether the active (or persisted background) watched train has already shown `'Boarding'`
+    /// at the selected station and subsequently completed its boarding phase.
+    func evaluateArrivalPromptIfArrived(now: Date = .now) {
+        if let current = activeWatch {
+            guard let boardingStart = current.boardingObservedAt else {
+                return
+            }
+            let stillBoarding = current.watchedArrival.isShowingBoarding(
+                atStationNamed: current.boardingStationName,
+                now: now
+            )
+            let dwellElapsed = now.timeIntervalSince(boardingStart)
+            guard !stillBoarding || dwellElapsed >= Self.postBoardingPromptDwellSeconds else {
+                return
+            }
+            queueArrivalPromptIfEligible(from: current, boardingStart: boardingStart, now: now)
+            return
+        }
+
+        guard persistArrivalFeedbackState,
+              let data = defaults.data(forKey: SharedStore.persistedWatchedTrainSnapshotKey),
+              let snapshot = try? JSONDecoder().decode(PersistedWatchSnapshot.self, from: data) else {
+            return
+        }
+
+        // Strict rule: never prompt from a persisted snapshot unless `'Boarding'` at the selected station was observed.
+        guard let boardingMs = snapshot.boardingObservedAtTimeMs else {
+            if now.timeIntervalSince(snapshot.context.expectedArrivalDate) > Self.arrivalFeedbackMaxPromptAgeSeconds {
+                clearPersistedWatchSnapshot()
+            }
+            return
+        }
+
+        let boardingDate = Date(timeIntervalSince1970: TimeInterval(boardingMs) / 1_000)
+        let elapsedSinceBoarding = now.timeIntervalSince(boardingDate)
+        guard elapsedSinceBoarding >= Self.postBoardingPromptDwellSeconds else {
+            return
+        }
+
+        clearPersistedWatchSnapshot()
+        guard elapsedSinceBoarding <= Self.arrivalFeedbackMaxPromptAgeSeconds,
+              !promptedTrainIDs.contains(snapshot.context.id) else {
+            return
+        }
+
+        let refreshedContext = WatchedTrainFeedbackContext(
+            id: snapshot.context.id,
+            boardingStationName: snapshot.context.boardingStationName,
+            lineLabel: snapshot.context.lineLabel,
+            headsign: snapshot.context.headsign,
+            tripID: snapshot.context.tripID,
+            vehicleID: snapshot.context.vehicleID,
+            scheduledArrivalTimeMs: snapshot.context.scheduledArrivalTimeMs,
+            predictedArrivalTimeMs: snapshot.context.predictedArrivalTimeMs,
+            expectedArrivalTimeMs: snapshot.context.expectedArrivalTimeMs,
+            promptedAtTimeMs: Int64(now.timeIntervalSince1970 * 1_000),
+            isRealtimePredicted: snapshot.context.isRealtimePredicted
+        )
+        recordPromptedTrainID(refreshedContext.id)
+        feedbackConfirmationDismissTask?.cancel()
+        submittedArrivalFeedbackRating = nil
+        pendingArrivalFeedback = refreshedContext
+    }
+
+    private func updateBoardingObservationAndPromptIfReady(
+        latestArrival: Arrival?,
+        now: Date
+    ) {
+        guard var current = activeWatch else { return }
+
+        if let latestArrival {
+            let currentlyBoarding = latestArrival.isShowingBoarding(
+                atStationNamed: current.boardingStationName,
+                now: now
+            )
+            if currentlyBoarding {
+                if current.boardingObservedAt == nil {
+                    current.boardingObservedAt = now
+                    activeWatch?.boardingObservedAt = now
+                }
+                if let boardingStart = current.boardingObservedAt,
+                   now.timeIntervalSince(boardingStart) >= Self.postBoardingPromptDwellSeconds {
+                    queueArrivalPromptIfEligible(from: current, boardingStart: boardingStart, now: now)
+                }
+            } else if let boardingStart = current.boardingObservedAt {
+                // Train previously showed `'Boarding'` at the selected station and has now moved past `'Boarding'`.
+                queueArrivalPromptIfEligible(from: current, boardingStart: boardingStart, now: now)
+            }
+        } else if let boardingStart = current.boardingObservedAt {
+            // Train previously showed `'Boarding'` at the selected station and has now departed the arrival board.
+            queueArrivalPromptIfEligible(from: current, boardingStart: boardingStart, now: now)
+        }
+    }
+
+    private func queueArrivalPromptIfEligible(
+        from watch: ActiveWatch,
+        boardingStart: Date,
+        now: Date
+    ) {
+        let elapsedSinceBoarding = now.timeIntervalSince(boardingStart)
+        guard elapsedSinceBoarding >= 0 else { return }
+        let context = Self.makeFeedbackContext(from: watch, promptedAt: now)
+        clearPersistedWatchSnapshot()
+        guard elapsedSinceBoarding <= Self.arrivalFeedbackMaxPromptAgeSeconds,
+              !promptedTrainIDs.contains(context.id) else {
+            return
+        }
+        recordPromptedTrainID(context.id)
+        feedbackConfirmationDismissTask?.cancel()
+        submittedArrivalFeedbackRating = nil
+        pendingArrivalFeedback = context
+        if performSystemSideEffects {
+            HapticFeedback.playImpact(style: .light)
+        }
+    }
+
+    func markArrivalFeedbackSubmitted(
+        rating: ArrivalAccuracyRating,
+        autoDismissAfterSeconds: TimeInterval? = 4.5
+    ) {
+        guard pendingArrivalFeedback != nil else { return }
+        submittedArrivalFeedbackRating = rating
+        feedbackConfirmationDismissTask?.cancel()
+        if let delay = autoDismissAfterSeconds, delay > 0 {
+            feedbackConfirmationDismissTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                self?.dismissArrivalFeedbackPrompt()
+            }
+        }
+    }
+
+    func dismissArrivalFeedbackPrompt() {
+        feedbackConfirmationDismissTask?.cancel()
+        feedbackConfirmationDismissTask = nil
+        pendingArrivalFeedback = nil
+        submittedArrivalFeedbackRating = nil
+    }
+
+    #if DEBUG
+    func previewArrivalFeedbackPrompt(now: Date = .now) {
+        let nowMs = Int64(now.timeIntervalSince1970 * 1_000)
+        feedbackConfirmationDismissTask?.cancel()
+        submittedArrivalFeedbackRating = nil
+        pendingArrivalFeedback = WatchedTrainFeedbackContext(
+            id: "debug-preview-\(nowMs)",
+            boardingStationName: "Capitol Hill",
+            lineLabel: "1 Line",
+            headsign: "Lynnwood City Center",
+            tripID: "dbg-trip-100",
+            vehicleID: "182",
+            scheduledArrivalTimeMs: nowMs - 60_000,
+            predictedArrivalTimeMs: nowMs,
+            expectedArrivalTimeMs: nowMs,
+            promptedAtTimeMs: nowMs,
+            isRealtimePredicted: true
+        )
+    }
+    #endif
+
+    private static func makeFeedbackContext(
+        from watch: ActiveWatch,
+        promptedAt: Date
+    ) -> WatchedTrainFeedbackContext {
+        let watchID = "\(watch.boardingStationName)|\(watch.stableTrainKey)"
+        let arrival = watch.watchedArrival
+        return WatchedTrainFeedbackContext(
+            id: watchID,
+            boardingStationName: watch.boardingStationName,
+            lineLabel: watch.lineLabel,
+            headsign: TransitActivityAttributes.compactStationTitle(arrival.tripHeadsign),
+            tripID: arrival.tripID ?? "",
+            vehicleID: arrival.vehicleID ?? "",
+            scheduledArrivalTimeMs: arrival.scheduledArrivalTimeMs,
+            predictedArrivalTimeMs: arrival.predictedArrivalTimeMs ?? 0,
+            expectedArrivalTimeMs: Int64(watch.arrivalDate.timeIntervalSince1970 * 1_000),
+            promptedAtTimeMs: Int64(promptedAt.timeIntervalSince1970 * 1_000),
+            isRealtimePredicted: arrival.isPredicted
+        )
+    }
+
+    private func persistActiveWatchSnapshot() {
+        guard persistArrivalFeedbackState, let current = activeWatch else { return }
+        let boardingMs = current.boardingObservedAt.map { Int64($0.timeIntervalSince1970 * 1_000) }
+        let snapshot = PersistedWatchSnapshot(
+            context: Self.makeFeedbackContext(from: current, promptedAt: .now),
+            boardingObservedAtTimeMs: boardingMs
+        )
+        if let encoded = try? JSONEncoder().encode(snapshot) {
+            defaults.set(encoded, forKey: SharedStore.persistedWatchedTrainSnapshotKey)
+        }
+    }
+
+    private func clearPersistedWatchSnapshot() {
+        guard persistArrivalFeedbackState else { return }
+        defaults.removeObject(forKey: SharedStore.persistedWatchedTrainSnapshotKey)
+    }
+
+    private func recordPromptedTrainID(_ id: String) {
+        promptedTrainIDs.insert(id)
+        guard persistArrivalFeedbackState else { return }
+        var stored = defaults.stringArray(forKey: SharedStore.promptedWatchedTrainIDsKey) ?? []
+        stored.removeAll { $0 == id }
+        stored.append(id)
+        if stored.count > Self.maxStoredPromptedTrainIDs {
+            stored.removeFirst(stored.count - Self.maxStoredPromptedTrainIDs)
+        }
+        defaults.set(stored, forKey: SharedStore.promptedWatchedTrainIDsKey)
     }
 
     private func handleNaturalLiveActivityEnd() {
