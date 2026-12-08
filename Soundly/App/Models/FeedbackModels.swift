@@ -116,7 +116,7 @@ enum FeedbackEntryPoint: String, Codable, Sendable {
     }
 }
 
-enum AppDistributionEnvironment: String, Codable, Sendable {
+nonisolated enum AppDistributionEnvironment: String, Codable, Sendable {
     case debug = "debug"
     case testFlight = "testflight"
     case appStore = "app_store"

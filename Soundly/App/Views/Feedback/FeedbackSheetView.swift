@@ -2,7 +2,7 @@ import SwiftUI
 
 struct FeedbackSheetView: View {
     let draft: FeedbackDraftContext
-    var feedbackService: FeedbackService = .shared
+    private let feedbackService: FeedbackService
 
     @Environment(AuthManager.self) private var authManager
     @Environment(SubscriptionManager.self) private var subscriptionManager
@@ -17,9 +17,9 @@ struct FeedbackSheetView: View {
     @State private var errorMessage: String?
     @FocusState private var isMessageFocused: Bool
 
-    init(draft: FeedbackDraftContext, feedbackService: FeedbackService = .shared) {
+    init(draft: FeedbackDraftContext, feedbackService: FeedbackService? = nil) {
         self.draft = draft
-        self.feedbackService = feedbackService
+        self.feedbackService = feedbackService ?? .shared
         let cat = draft.initialCategory
         let resolvedTopic = draft.initialTopic ?? cat.quickTopics.first ?? "General"
         _selectedCategory = State(initialValue: cat)

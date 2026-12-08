@@ -245,8 +245,9 @@ final class FeedbackService {
             object: nil,
             queue: .main
         ) { [weak self] _ in
+            guard let self else { return }
             Task { @MainActor in
-                self?.handleCaptureTrigger(entryPoint: .shakeBanner)
+                self.handleCaptureTrigger(entryPoint: .shakeBanner)
             }
         }
 
@@ -255,8 +256,9 @@ final class FeedbackService {
             object: nil,
             queue: .main
         ) { [weak self] _ in
+            guard let self else { return }
             Task { @MainActor in
-                self?.handleCaptureTrigger(entryPoint: .screenshotBanner)
+                self.handleCaptureTrigger(entryPoint: .screenshotBanner)
             }
         }
 

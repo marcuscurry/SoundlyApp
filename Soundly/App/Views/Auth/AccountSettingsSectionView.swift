@@ -164,13 +164,14 @@ struct AccountView: View {
     }
 
     private func profileHeroCard(user: AuthUser) -> some View {
-        VStack(spacing: 18) {
+        let isAvatarBusy = isProcessingPhoto ? true : profileSync.isUpdatingAvatar
+        return VStack(spacing: 18) {
             VStack(spacing: 12) {
                 PhotosPicker(selection: $selectedPhotoItem, matching: .images, photoLibrary: .shared()) {
                     ZStack(alignment: .bottomTrailing) {
                         ProfileAvatarView(size: 88)
                             .overlay {
-                                if isProcessingPhoto || profileSync.isUpdatingAvatar {
+                                if isAvatarBusy {
                                     Circle()
                                         .fill(.ultraThinMaterial)
                                     ProgressView()

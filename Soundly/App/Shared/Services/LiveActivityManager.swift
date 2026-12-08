@@ -267,7 +267,7 @@ final class LiveActivityManager {
 
     /// Enforces hard corridor stage floors AND suppresses minor upward OneBusAway `scheduleDeviation` oscillations
     /// (< 25s) so the Watch timer counts down smoothly instead of repeatedly jumping backward/upward between polls.
-    nonisolated static func stabilizedWatchTiming(
+    static func stabilizedWatchTiming(
         for arrival: Arrival,
         previousArrivalDate: Date?,
         now: Date = .now
