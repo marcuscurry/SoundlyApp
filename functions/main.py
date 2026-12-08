@@ -58,9 +58,11 @@ def _int_arg(req: https_fn.Request, name: str, default: int, minimum: int, maxim
 )
 def get_arrivals(req: https_fn.Request) -> https_fn.Response:
     """AP bounded-staleness OneBusAway proxy with single-flight coalescing & L1/L2/L3 failover."""
-    stop_id = req.args.get("stopId")
+    stop_id = (req.args.get("stopId") or "").strip()
     if not stop_id:
         return _json_response('{"error": "stopId required"}', 400)
+    if not arrivals_proxy.is_valid_stop_id(stop_id):
+        return _json_response('{"error": "Invalid stopId"}', 400)
 
     api_key = os.environ.get("OBA_API_KEY", "")
     if not api_key:
@@ -105,8 +107,9 @@ def collect_arrivals(event) -> None:
     try:
         collector.collect_once(api_key)
     except Exception as e:
-        print(f"collect_arrivals error={type(e).__name__} detail={e}", flush=True)
-        raise
+        safe_detail = arrivals_proxy.redact_secrets(str(e), api_key)
+        print(f"collect_arrivals error={type(e).__name__} detail={safe_detail}", flush=True)
+        raise RuntimeError(f"collect_arrivals failed ({type(e).__name__})") from None
 
 
 # Plane 2 (Static GTFS): Daily at 03:15 AM PT during Link overnight closure.

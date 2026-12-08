@@ -20,7 +20,9 @@ import gzip
 import io
 import json
 import os
+import re
 import time
+import urllib.parse
 import uuid
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -114,14 +116,31 @@ def bronze_bucket_name(project_id: str) -> str:
     return f"{project_id}-{BRONZE_BUCKET_SUFFIX}"
 
 
+_URL_KEY_PARAM_RE = re.compile(r"([?&]key=)[^&\s\"']+", re.IGNORECASE)
+
+
+def redact_secrets(text: str, secret: str = "") -> str:
+    sanitized = _URL_KEY_PARAM_RE.sub(r"\1[REDACTED]", text)
+    if secret:
+        sanitized = sanitized.replace(secret, "[REDACTED]")
+    return sanitized
+
+
 def fetch_trips_for_route(api_key: str, route_id: str = COLLECT_ROUTE_ID) -> dict:
-    resp = requests.get(
-        f"{OBA_BASE_URL}/trips-for-route/{route_id}.json",
-        params={"key": api_key, "includeStatus": "true", "includeSchedule": "true"},
-        timeout=REQUEST_TIMEOUT_SECONDS,
-    )
-    resp.raise_for_status()
-    return resp.json()
+    encoded_route_id = urllib.parse.quote(route_id, safe="")
+    try:
+        resp = requests.get(
+            f"{OBA_BASE_URL}/trips-for-route/{encoded_route_id}.json",
+            params={"key": api_key, "includeStatus": "true", "includeSchedule": "true"},
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+        resp.raise_for_status()
+        return resp.json()
+    except Exception as exc:
+        safe_msg = redact_secrets(str(exc), api_key)
+        raise RuntimeError(
+            f"OneBusAway trips-for-route failed for {route_id} ({type(exc).__name__}): {safe_msg}"
+        ) from None
 
 
 def fetch_all_routes(api_key: str, route_ids: list[str] | None = None) -> dict[str, dict]:

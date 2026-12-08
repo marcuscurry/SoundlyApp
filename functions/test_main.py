@@ -100,6 +100,37 @@ class GetArrivalsTests(unittest.TestCase):
         self.assertEqual(response.status, 400)
         self.assertIn("stopId required", response.body)
 
+    def test_invalid_or_traversal_stop_id_rejected_before_upstream_or_cache(self):
+        malicious_inputs = [
+            "../agencies-with-coverage",
+            "40_990003/../../trips-for-route/40_100479",
+            "40_990003?foo=bar",
+            "40_990003#frag",
+            "not-a-valid-stop",
+            "40_" + ("A" * 40),
+        ]
+        for bad_stop in malicious_inputs:
+            with patch.dict(main.os.environ, {"OBA_API_KEY": "test-key"}, clear=True), \
+                patch.object(main.https_fn, "Response", FakeResponse), \
+                patch.object(main.requests, "get") as mock_get:
+                response = main.get_arrivals(FakeRequest({"stopId": bad_stop}))
+                self.assertEqual(response.status, 400, msg=f"Expected 400 for {bad_stop!r}")
+                self.assertIn("Invalid stopId", response.body)
+                mock_get.assert_not_called()
+
+        for valid_stop in ("40_990003", "40_N23-T1", "40_E31-T2", "40_S07-T1", "1_75403"):
+            self.assertTrue(arrivals_proxy.is_valid_stop_id(valid_stop), msg=valid_stop)
+
+    def test_redact_secrets_strips_oba_api_key_from_exception_urls(self):
+        raw_err = (
+            "503 Server Error for url: "
+            "https://api.pugetsound.onebusaway.org/api/where/trips-for-route/40_100479.json"
+            "?key=LIVE_SECRET_KEY_999&includeStatus=true"
+        )
+        redacted = arrivals_proxy.redact_secrets(raw_err, "LIVE_SECRET_KEY_999")
+        self.assertNotIn("LIVE_SECRET_KEY_999", redacted)
+        self.assertIn("key=[REDACTED]", redacted)
+
     def test_missing_api_key_returns_app_safe_error(self):
         with patch.dict(main.os.environ, {}, clear=True), patch.object(main.https_fn, "Response", FakeResponse):
             response = main.get_arrivals(FakeRequest({"stopId": "40_990003"}))

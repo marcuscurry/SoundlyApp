@@ -22,13 +22,33 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import threading
 import time
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 
 FRESH_TTL_SECONDS = 6
 L2_FRESH_TTL_SECONDS = 8
 STALE_FALLBACK_MAX_SECONDS = 180
+
+# Strict allowlist for OneBusAway stop IDs (e.g. `40_990003`, `40_N23-T1`, `1_75403`).
+# Blocks `../` path traversal into other authenticated OneBusAway endpoints and prevents cache stuffing.
+STOP_ID_PATTERN = re.compile(r"^[0-9]{1,4}_[A-Za-z0-9_-]{1,32}$")
+_URL_KEY_PARAM_RE = re.compile(r"([?&]key=)[^&\s\"']+", re.IGNORECASE)
+
+
+def is_valid_stop_id(stop_id: str | None) -> bool:
+    if not isinstance(stop_id, str):
+        return False
+    return STOP_ID_PATTERN.fullmatch(stop_id) is not None
+
+
+def redact_secrets(text: str, secret: str = "") -> str:
+    sanitized = _URL_KEY_PARAM_RE.sub(r"\1[REDACTED]", text)
+    if secret:
+        sanitized = sanitized.replace(secret, "[REDACTED]")
+    return sanitized
 
 FIRESTORE_TRANSIT_CACHE_COLLECTION = "transit_cache"
 FIRESTORE_FALLBACK_COLLECTION = "schedule_fallback"
@@ -253,6 +273,9 @@ def resolve_arrivals(
     now_fn=time.time,
 ) -> tuple[str, int, dict[str, str]]:
     """Execute the AP multi-tier resolution ladder and return `(body, status_code, extra_headers)`."""
+    if not is_valid_stop_id(stop_id):
+        return ('{"error": "Invalid stopId"}', 400, {})
+
     cache_key = (stop_id, minutes_before, minutes_after)
     now = now_fn()
 
@@ -322,9 +345,10 @@ def resolve_arrivals(
                 )
 
         # Tier 3a: Fetch live from OneBusAway.
+        encoded_stop_id = urllib.parse.quote(stop_id, safe="")
         url = (
             f"https://api.pugetsound.onebusaway.org/api/where/"
-            f"arrivals-and-departures-for-stop/{stop_id}.json"
+            f"arrivals-and-departures-for-stop/{encoded_stop_id}.json"
         )
         try:
             started_at = now_fn()

@@ -254,7 +254,7 @@ If you have >100 VIPs (beta testers, Sound Transit staff, press, friends) who yo
     var isPro: Bool { storeKitIsPro || remoteFirestoreEntitlement.isVIPActive }
     ```
   - You grant VIP status **outside the iOS UI**:
-    - **Option 1 (Zero web UI):** Run a quick local admin script (`python3 scripts/grant_vip.py marcus.friend@gmail.com --reason "Founding Beta Tester"`) that looks up their Firebase Auth UID and sets `entitlements/{uid}.vipGrant = { active: true, expiresAt: null }`. Next time they open Soundly, Firestore's snapshot listener flips `SharedStore.isProUnlocked = true` and unlocks Widgets, Live Activities, and Unlimited Routes automatically!
+    - **Option 1 (Zero web UI):** Run a quick local admin script (`python3 scripts/grant_vip.py vip.rider@example.com --reason "Founding Beta Tester"`) that looks up their Firebase Auth UID and sets `entitlements/{uid}.vipGrant = { active: true, expiresAt: null }`. Next time they open Soundly, Firestore's snapshot listener flips `SharedStore.isProUnlocked = true` and unlocks Widgets, Live Activities, and Unlimited Routes automatically!
     - **Option 2 (Private VIP Web Claim Link):** Host a tiny static page on Firebase Hosting (`https://soundly.rozar.net/vip?token=<ONE_TIME_JWT>`) where a VIP signs in with their Soundly account on Safari; a GCP Cloud Function validates the single-use token, writes `entitlements/{uid}.vipGrant`, and redirects them to `soundly://vip-activated` (which refreshes their entitlement—no purchasing UI or code entry inside the iOS app!).
 - **App Review Compliance:** 100% compliant with Guideline 3.1.1 (cross-platform / server-assigned account entitlements are permitted as long as there is no in-app code field or external-purchase link inside the iOS app).
 

@@ -40,7 +40,7 @@ brew install python@3.11                     # firebase.json targets python311
 
 ### 1c. Secrets and Python environment
 ```bash
-cd "/Users/marcuscurry/Documents/Personal Projects/SeattleTransitTracker"
+cd /path/to/SeattleTransitTracker
 firebase use prod                            # alias is already in .firebaserc
 firebase functions:secrets:set OBA_API_KEY   # paste the key from ../.env
 

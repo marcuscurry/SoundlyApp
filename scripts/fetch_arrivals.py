@@ -12,6 +12,7 @@ Friendly aliases:
 
 import json
 import os
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -200,7 +201,8 @@ def main() -> int:
         print(output)
         return 0
     except Exception as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        safe_error = re.sub(r"([?&]key=)[^&\s\"']+", r"\1[REDACTED]", str(exc), flags=re.IGNORECASE)
+        print(f"Error: {safe_error}", file=sys.stderr)
         return 1
 
 
