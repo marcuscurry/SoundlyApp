@@ -192,7 +192,7 @@ enum PaywallEntryTrigger: String, Identifiable, Equatable, Sendable {
     nonisolated var heroTitle: String {
         switch self {
         case .liveActivity:
-            return "Live Activities & Dynamic Island"
+            return "Live Activity Controls"
         case .savedRoutesLimit:
             return "Save Up to 10 Link Routes"
         case .customRouteIcons:
@@ -213,7 +213,7 @@ enum PaywallEntryTrigger: String, Identifiable, Equatable, Sendable {
     nonisolated var heroSubtitle: String {
         switch self {
         case .liveActivity:
-            return "Pin real-time Link countdowns directly to your Lock Screen and Dynamic Island until you board."
+            return "Live Activities and Dynamic Island countdowns are free. Go Pro to fine-tune how they behave and unlock commuter perks."
         case .savedRoutesLimit:
             return "Free includes 2 saved routes. Go Pro to pin up to 10 trips—airport runs, Eastside transfers, and weekend stops."
         case .customRouteIcons:
@@ -227,7 +227,7 @@ enum PaywallEntryTrigger: String, Identifiable, Equatable, Sendable {
         case .widgetDeepLink:
             return "Check northbound and southbound trains right from your Home Screen without opening the app."
         case .settingsBanner, .accountBadge:
-            return "Built for daily Puget Sound commuters—unlock widgets, Dynamic Island countdowns, up to 10 saved routes, and rider stats."
+            return "Built for daily Puget Sound commuters—unlock widgets, up to 10 saved routes, Turbo Refresh, and rider stats."
         }
     }
 }
@@ -237,6 +237,27 @@ enum ProDeepLink {
 
     nonisolated static func isPaywallURL(_ url: URL) -> Bool {
         url.scheme?.lowercased() == "soundly" && url.host?.lowercased() == "pro"
+    }
+
+    nonisolated static func stationURL(stationID: String) -> URL? {
+        let trimmed = stationID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var components = URLComponents()
+        components.scheme = "soundly"
+        components.host = "station"
+        components.queryItems = [URLQueryItem(name: "id", value: trimmed)]
+        return components.url
+    }
+
+    nonisolated static func stationID(from url: URL) -> String? {
+        guard url.scheme?.lowercased() == "soundly",
+              url.host?.lowercased() == "station",
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let rawID = components.queryItems?.first(where: { $0.name == "id" })?.value else {
+            return nil
+        }
+        let trimmed = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }
 

@@ -45,10 +45,12 @@ struct TransitAPI {
 
     private let session: URLSession
     private let configuration: Configuration
+    private let maxAttempts: Int
 
-    init(session: URLSession = .shared, configuration: Configuration = .live) {
+    init(session: URLSession = .shared, configuration: Configuration = .live, maxAttempts: Int = 3) {
         self.session = session
         self.configuration = configuration
+        self.maxAttempts = max(1, maxAttempts)
     }
 
     func fetchArrivals(
@@ -79,7 +81,6 @@ struct TransitAPI {
         )
         
         var lastError: Error?
-        let maxAttempts = 3
         let retryDelayNs: UInt64 = 250_000_000 // 250ms
         
         for attempt in 1...maxAttempts {

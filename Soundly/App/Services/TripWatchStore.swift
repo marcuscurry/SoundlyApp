@@ -131,7 +131,6 @@ final class TripWatchStore {
     // MARK: - Mutations
 
     func toggleHomeWatch(arrival: Arrival, stationName: String, isPro: Bool) {
-        guard isPro else { return }
         notificationPermissionWarning = nil
 
         if isWatchingHomeArrival(arrival, stationName: stationName) {
@@ -170,12 +169,14 @@ final class TripWatchStore {
             for: arrival,
             stationName: stationName
         )
+        HapticFeedback.playNotification(type: .success)
 
         Task { [weak self] in
             await self?.scheduleHomeDepartureNotification(
                 requestID: requestID,
                 arrival: arrival,
-                stationName: stationName
+                stationName: stationName,
+                isPro: isPro
             )
         }
     }
@@ -221,17 +222,13 @@ final class TripWatchStore {
             destinationStationID: route.destinationStationID
         )
 
-        if isPro {
-            LiveActivityManager.shared.startActivity(
-                for: arrival,
-                stationName: route.originStationID,
-                destinationOverride: route.destinationStationID,
-                rideMinutes: rideMinutes
-            )
-            HapticFeedback.playNotification(type: .success)
-        } else {
-            HapticFeedback.playImpact(style: .medium)
-        }
+        LiveActivityManager.shared.startActivity(
+            for: arrival,
+            stationName: route.originStationID,
+            destinationOverride: route.destinationStationID,
+            rideMinutes: rideMinutes
+        )
+        HapticFeedback.playNotification(type: .success)
 
         Task { [weak self] in
             await self?.scheduleDepartureNotification(
@@ -270,7 +267,7 @@ final class TripWatchStore {
         guard let current = activeWatch else { return }
         guard case .home(let watchedStation, let watchedTrainMethod) = current.source else { return }
 
-        if !isPro || watchedStation != stationName {
+        if watchedStation != stationName {
             cancelActiveWatch()
             return
         }
@@ -300,7 +297,7 @@ final class TripWatchStore {
             updateBoardingObservationAndPromptIfReady(latestArrival: updated, now: now)
             persistActiveWatchSnapshot()
 
-            if performSystemSideEffects && isPro {
+            if performSystemSideEffects {
                 LiveActivityManager.shared.syncActiveActivity(
                     with: updated,
                     stationName: watchedStation
@@ -313,7 +310,8 @@ final class TripWatchStore {
                     await self?.scheduleHomeDepartureNotification(
                         requestID: reqID,
                         arrival: updated,
-                        stationName: watchedStation
+                        stationName: watchedStation,
+                        isPro: isPro
                     )
                 }
             }
@@ -354,10 +352,6 @@ final class TripWatchStore {
 
         switch current.source {
         case .home:
-            if !isPro {
-                cancelActiveWatch()
-                return
-            }
             evaluateArrivalPromptIfArrived(now: now)
             if current.boardingObservedAt != nil,
                now.timeIntervalSince(current.arrivalDate) >= max(graceSeconds, 1) {
@@ -381,7 +375,7 @@ final class TripWatchStore {
                         now: now
                     )
                     activeWatch?.watchedArrival = updatedTrain
-                    if performSystemSideEffects && isPro {
+                    if performSystemSideEffects {
                         LiveActivityManager.shared.syncActiveActivity(
                             with: updatedTrain,
                             stationName: liveRoute.originStationID
@@ -433,10 +427,6 @@ final class TripWatchStore {
                     cancelActiveWatch()
                     return
                 }
-            }
-
-            if !isPro && performSystemSideEffects {
-                LiveActivityManager.shared.stopAllActivities()
             }
         }
     }
@@ -784,12 +774,18 @@ final class TripWatchStore {
     private func scheduleHomeDepartureNotification(
         requestID: String,
         arrival: Arrival,
-        stationName: String
+        stationName: String,
+        isPro: Bool
     ) async {
         let center = UNUserNotificationCenter.current()
         let granted = (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
 
-        guard activeWatch?.notificationRequestID == requestID, granted else { return }
+        guard activeWatch?.notificationRequestID == requestID else { return }
+
+        guard granted else {
+            notificationPermissionWarning = "Enable Notifications in iOS Settings to receive departure alerts."
+            return
+        }
 
         center.removePendingNotificationRequests(withIdentifiers: [requestID])
 
@@ -831,9 +827,6 @@ final class TripWatchStore {
 
         guard granted else {
             notificationPermissionWarning = "Enable Notifications in iOS Settings to receive departure alerts."
-            if !isPro {
-                activeWatch = nil
-            }
             return
         }
 

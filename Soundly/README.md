@@ -31,7 +31,8 @@ Soundly 1.0 is scoped to **1 Line and 2 Line** arrivals (iOS 17.0+, iPhone only)
 | Live arrivals, alerts, GPS, cloud sync | ✅ | ✅ |
 | Saved routes | 2 | Unlimited + custom icons |
 | Widgets | Pro unlock card only (no network calls) | Small & Medium |
-| Live Activities | — | ✅ |
+| Watch a train (notification) | ✅ | ✅ |
+| Live Activities & Dynamic Island | ✅ | ✅ |
 | Auto-refresh | Off / 30s / 60s | + 5s / 10s |
 | Manual stop IDs, Light/Dark override | — | ✅ |
 

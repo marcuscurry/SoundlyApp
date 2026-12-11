@@ -47,6 +47,12 @@ WITH unpacked AS (
     SAFE_CAST(JSON_VALUE(entry, '$.status.position.lat') AS FLOAT64) AS lat,
     SAFE_CAST(JSON_VALUE(entry, '$.status.position.lon') AS FLOAT64) AS lon,
     SAFE_CAST(JSON_VALUE(entry, '$.status.lastUpdateTime') AS INT64) AS last_update_ms,
+    NULLIF(JSON_VALUE(entry, '$.status.closestStop'), '') AS closest_stop_id,
+    SAFE_CAST(JSON_VALUE(entry, '$.status.closestStopTimeOffset') AS INT64) AS closest_stop_offset_seconds,
+    SAFE_CAST(JSON_VALUE(entry, '$.status.lastKnownLocation.lat') AS FLOAT64) AS track_lat,
+    SAFE_CAST(JSON_VALUE(entry, '$.status.lastKnownLocation.lon') AS FLOAT64) AS track_lon,
+    SAFE_CAST(JSON_VALUE(entry, '$.status.lastLocationUpdateTime') AS INT64) AS last_location_update_ms,
+    SAFE_CAST(JSON_VALUE(entry, '$.status.distanceAlongTrip') AS FLOAT64) AS distance_along_trip_meters,
     (
       SELECT SAFE_CAST(JSON_VALUE(st, '$.arrivalTime') AS INT64)
       FROM UNNEST(JSON_QUERY_ARRAY(entry, '$.schedule.stopTimes')) AS st
@@ -68,7 +74,12 @@ WITH unpacked AS (
       WHERE JSON_VALUE(s, '$.id') = JSON_VALUE(entry, '$.status.nextStop')
       LIMIT 1
     ) AS stop_name,
-    b.raw_payload
+    ARRAY(
+      SELECT AS STRUCT
+        JSON_VALUE(r, '$.id') AS id,
+        JSON_VALUE(r, '$.shortName') AS short_name
+      FROM UNNEST(JSON_QUERY_ARRAY(b.raw_payload, '$.data.references.routes')) AS r
+    ) AS route_refs
   FROM ${ref("bronze_oba_raw_batches")} AS b,
   UNNEST(JSON_QUERY_ARRAY(b.raw_payload, '$.data.list')) AS entry
   WHERE b.service_date_pt >= min_service_date
@@ -79,9 +90,9 @@ SELECT
   batch_id,
   COALESCE(trip_ref.route_id, queried_route_id) AS route_id,
   (
-    SELECT JSON_VALUE(r, '$.shortName')
-    FROM UNNEST(JSON_QUERY_ARRAY(raw_payload, '$.data.references.routes')) AS r
-    WHERE JSON_VALUE(r, '$.id') = COALESCE(trip_ref.route_id, queried_route_id)
+    SELECT rr.short_name
+    FROM UNNEST(route_refs) AS rr
+    WHERE rr.id = COALESCE(trip_ref.route_id, queried_route_id)
     LIMIT 1
   ) AS route_name,
   trip_id,
@@ -101,7 +112,17 @@ SELECT
   phase,
   lat,
   lon,
-  IF(last_update_ms IS NOT NULL AND last_update_ms > 0, TIMESTAMP_MILLIS(last_update_ms), NULL) AS vehicle_updated_at
+  IF(last_update_ms IS NOT NULL AND last_update_ms > 0, TIMESTAMP_MILLIS(last_update_ms), NULL) AS vehicle_updated_at,
+  closest_stop_id,
+  closest_stop_offset_seconds,
+  IF(track_lat = 0 AND track_lon = 0, NULL, track_lat) AS track_lat,
+  IF(track_lat = 0 AND track_lon = 0, NULL, track_lon) AS track_lon,
+  IF(
+    last_location_update_ms IS NOT NULL AND last_location_update_ms > 0,
+    TIMESTAMP_MILLIS(last_location_update_ms),
+    NULL
+  ) AS track_location_updated_at,
+  distance_along_trip_meters
 FROM unpacked
 WHERE is_predicted = TRUE
   AND trip_id IS NOT NULL

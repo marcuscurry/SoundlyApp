@@ -82,13 +82,6 @@ struct SoundlyProPaywallView: View {
             tint: .blue
         ),
         FeatureRowItem(
-            id: "live-activities",
-            title: "Live Activities & Dynamic Island",
-            subtitle: "Track your approaching train on your Lock Screen until you board.",
-            systemImage: "bell.badge.fill",
-            tint: .indigo
-        ),
-        FeatureRowItem(
             id: "routes",
             title: "Up to 10 Routes & Custom Icons",
             subtitle: "Save up to 10 door-to-door Link trips with preset badges and emojis.",

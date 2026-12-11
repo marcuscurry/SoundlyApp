@@ -373,6 +373,21 @@ def resolve_arrivals(
                 winner["observed_at_ms"],
                 fs_client=fs_client,
             )
+            if os.environ.get("ETA_SHADOW_ENABLED", "").lower() == "true":
+                try:
+                    import eta_shadow
+
+                    eta_shadow.observe_oba_stop_response_shadow(
+                        winner["body"],
+                        stop_id=stop_id,
+                        fs_client=fs_client,
+                        now_fn=now_fn,
+                    )
+                except Exception as shadow_exc:
+                    print(
+                        f"get_arrivals shadow_hook_skip stop_id={stop_id} error={type(shadow_exc).__name__}",
+                        flush=True,
+                    )
             print(f"get_arrivals success stop_id={stop_id} elapsed_ms={elapsed_ms}", flush=True)
             return (
                 winner["body"],

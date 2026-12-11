@@ -144,8 +144,8 @@ final class OnboardingTipStore {
             return nil
         }
 
-        // If a Pro rider just started a Live Activity watch for the first time, confirm Dynamic Island immediately.
-        if isPro && hasActiveWatch && !isDismissed(.proLiveActivityPinned) {
+        // If a rider just started a Live Activity watch for the first time, confirm Dynamic Island immediately.
+        if hasActiveWatch && !isDismissed(.proLiveActivityPinned) {
             return .proLiveActivityPinned
         }
 

@@ -23,12 +23,34 @@ final class SoundlyUITests: XCTestCase {
     }
 
     @MainActor
-    func testExample() throws {
-        // UI tests must launch the application that they test.
+    func testAuthGateSmokeFlow() throws {
         let app = XCUIApplication()
         app.launch()
 
-        // Use XCTAssert and related functions to verify your tests produce the correct results.
+        XCTAssertTrue(app.staticTexts["SOUNDLY"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.textFields["Email"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.secureTextFields["Password"].exists)
+        XCTAssertTrue(app.buttons["Continue with Apple"].exists)
+        XCTAssertTrue(app.buttons["Continue with Google"].exists)
+        XCTAssertTrue(app.buttons["Forgot password?"].exists)
+
+        // Toggle to Create Account mode and confirm sign-up fields appear.
+        let createAccountToggle = app.buttons["Create Account"].firstMatch
+        XCTAssertTrue(createAccountToggle.waitForExistence(timeout: 5))
+        createAccountToggle.tap()
+        XCTAssertTrue(app.textFields["Name (optional)"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.secureTextFields["Confirm password"].exists)
+
+        // Toggle back to Sign In mode and confirm sign-up-only field disappears.
+        app.buttons["Sign In"].firstMatch.tap()
+        XCTAssertFalse(app.textFields["Name (optional)"].waitForExistence(timeout: 2))
+
+        // Open and dismiss Password Reset sheet.
+        app.buttons["Forgot password?"].tap()
+        XCTAssertTrue(app.navigationBars["Reset Password"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Send Reset Link"].exists)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.staticTexts["SOUNDLY"].waitForExistence(timeout: 5))
     }
 
     @MainActor

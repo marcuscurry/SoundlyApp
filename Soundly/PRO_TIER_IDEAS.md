@@ -6,6 +6,8 @@ Brainstorm of features to split between Free and Pro, both existing and new. For
 
 Keep the core job free: live arrivals, service alerts, and nearby station. Charge for **convenience, personalization, and power features**. Never paywall safety-related information such as alerts.
 
+> **Update:** Watching a train (departure notification) and manual Live Activities / Dynamic Island are now **Free**. Pro value comes from automation (items below), not from the basic countdown.
+
 ## 1. Existing Features That Could Be Tiered
 
 | Feature | Free | Pro | Why |
@@ -23,7 +25,7 @@ Keep the core job free: live arrivals, service alerts, and nearby station. Charg
    - Free: basic "usually on time" badge
    - Pro: "this train is late 70% of the time at 8 AM", best departure time for a route
 2. **Smart commute alerts (Pro):** push or Live Activity when your usual train is delayed, or "leave now to catch the 8:12". Schedulable by weekday and time.
-3. **Auto-start Live Activities (Pro):** start at commute time or on arrival at a saved station. Free starts them manually, or gets a limited number.
+3. **Auto-start Live Activities (Pro):** start at commute time or on arrival at a saved station. Manual start is free for everyone.
 4. **Arrival history and delay trends (Pro):** charts from Silver/Gold data, "how late was my train last week".
 5. **Offline schedule fallback:** uses the existing 36h static GTFS export.
    - Free: live data only
@@ -62,7 +64,7 @@ Keep the core job free: live arrivals, service alerts, and nearby station. Charg
 
 ## 7. Free Features That Drive Growth
 
-Keep these free: nearby station, Quick Start, Share my ETA, and a limited Live Activities trial (for example 3 per month). Consider a **7-day Pro trial of the "wow" features** (Live Activities and widgets).
+Keep these free: nearby station, Quick Start, Share my ETA, and manual Live Activities. Consider a **7-day Pro trial of the "wow" features** (Live Activities and widgets).
 
 ## 8. Suggested Build Order
 

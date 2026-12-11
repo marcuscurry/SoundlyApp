@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 struct SharedStationArrivalsCache: Codable {
     let stopKey: String
@@ -11,6 +14,9 @@ enum SharedStore {
     nonisolated static let appGroupIdentifier = "group.net.rozar.soundly"
     nonisolated static let activeSignedInUIDKey = "activeSignedInUID"
     nonisolated static let latestStationArrivalsCacheKey = "latestStationArrivalsCache_v1"
+    nonisolated static let multiStationArrivalsCacheKey = "multiStationArrivalsCache_v1"
+    nonisolated static let tabbedMeridianActiveMapKey = "tabbedMeridianActiveBySignature_v1"
+    nonisolated private static let maxMultiStationCacheEntries = 8
 
     // MARK: - Tier 1: Account-Owned Domain Data Keys (Strictly Scoped per UID)
 
@@ -49,6 +55,7 @@ enum SharedStore {
     nonisolated static let shakeAndScreenshotFeedbackEnabledKey = "shakeAndScreenshotFeedbackEnabled"
     nonisolated static let persistedWatchedTrainSnapshotKey = "persistedWatchedTrainSnapshot_v1"
     nonisolated static let promptedWatchedTrainIDsKey = "promptedWatchedTrainIDs_v1"
+    nonisolated static let commuteAlertsKey = "commuteAlerts_v1"
 
     nonisolated private static let userScopeInitializedSuffix = "initialized"
 
@@ -272,6 +279,8 @@ enum SharedStore {
             [
                 recentStationIDsKey,
                 latestStationArrivalsCacheKey,
+                multiStationArrivalsCacheKey,
+                tabbedMeridianActiveMapKey,
                 profileAvatarBase64Key,
                 persistedWatchedTrainSnapshotKey,
                 promptedWatchedTrainIDsKey,
@@ -419,6 +428,24 @@ enum SharedStore {
         if let encoded = try? JSONEncoder().encode(payload) {
             defaults.set(encoded, forKey: latestStationArrivalsCacheKey)
         }
+
+        var map: [String: SharedStationArrivalsCache] = [:]
+        if let existingData = defaults.data(forKey: multiStationArrivalsCacheKey),
+           let existingMap = try? JSONDecoder().decode([String: SharedStationArrivalsCache].self, from: existingData) {
+            map = existingMap
+        }
+        map[stopKey] = payload
+
+        if map.count > maxMultiStationCacheEntries {
+            let kept = map
+                .sorted { $0.value.timestamp > $1.value.timestamp }
+                .prefix(maxMultiStationCacheEntries)
+            map = Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
+        }
+
+        if let encodedMap = try? JSONEncoder().encode(map) {
+            defaults.set(encodedMap, forKey: multiStationArrivalsCacheKey)
+        }
     }
 
     nonisolated private static func stationCacheStopKey(forStopIDs stopIDs: [String]) -> String {
@@ -432,10 +459,20 @@ enum SharedStore {
         in defaults: UserDefaults = SharedStore.defaults
     ) -> SharedStationArrivalsCache? {
         let stopKey = stationCacheStopKey(for: stopIDs)
-        guard !stopKey.isEmpty,
-              let data = defaults.data(forKey: latestStationArrivalsCacheKey),
-              let decoded = try? JSONDecoder().decode(SharedStationArrivalsCache.self, from: data),
-              decoded.stopKey == stopKey else {
+        guard !stopKey.isEmpty else {
+            return nil
+        }
+
+        let decoded: SharedStationArrivalsCache
+        if let data = defaults.data(forKey: latestStationArrivalsCacheKey),
+           let latest = try? JSONDecoder().decode(SharedStationArrivalsCache.self, from: data),
+           latest.stopKey == stopKey {
+            decoded = latest
+        } else if let mapData = defaults.data(forKey: multiStationArrivalsCacheKey),
+                  let map = try? JSONDecoder().decode([String: SharedStationArrivalsCache].self, from: mapData),
+                  let cached = map[stopKey] {
+            decoded = cached
+        } else {
             return nil
         }
 
@@ -472,12 +509,51 @@ enum SharedStore {
             autoRefreshIntervalKey,
             liveActivityDismissDelayKey,
             departureAlertLeadMinutesKey,
+            commuteAlertsKey,
             recentStationIDsKey,
             latestStationArrivalsCacheKey,
+            multiStationArrivalsCacheKey,
+            tabbedMeridianActiveMapKey,
             profileAvatarBase64Key,
         ]
         for key in keysToRemove {
             defaults.removeObject(forKey: key)
         }
+    }
+
+    /// Selects `station` in shared storage (used when tapping an active station on the Multi-Station widget).
+    nonisolated static func activateDeepLinkedStation(
+        _ station: TransitStationPair,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) {
+        let currentRawMethod = defaults.string(forKey: selectedTransitMethodKey) ?? TransitMethod.line1.rawValue
+        let currentMethod = TransitMethod(rawValue: currentRawMethod) ?? .line1
+        let resolvedMethod: TransitMethod
+        if station.isOnLine2 && !station.isOnLine1 {
+            resolvedMethod = .line2
+        } else if station.isOnLine1 && !station.isOnLine2 {
+            resolvedMethod = .line1
+        } else {
+            resolvedMethod = TransitMethod.productionMethods.contains(currentMethod) ? currentMethod : .line1
+        }
+
+        defaults.set(station.id, forKey: selectedStationIDKey)
+        defaults.set(station.southboundStop.stopID, forKey: selectedStopIDKey)
+        defaults.set(station.name, forKey: selectedStopNameKey)
+        defaults.set(station.northboundStop.stopID, forKey: selectedNorthboundStopIDKey)
+        defaults.set(station.southboundStop.stopID, forKey: selectedSouthboundStopIDKey)
+        defaults.set(resolvedMethod.rawValue, forKey: selectedTransitMethodKey)
+        recordRecentStationID(station.id, in: defaults)
+        if let activeUID = activeSignedInUID(in: defaults) {
+            persistActiveSessionToUserScope(uid: activeUID, in: defaults)
+        }
+    }
+
+    /// Reloads both the single-station and multi-station Home Screen widgets.
+    nonisolated static func reloadAllTransitWidgets() {
+        #if canImport(WidgetKit)
+        WidgetCenter.shared.reloadTimelines(ofKind: TabbedMeridianWidgetConfig.singleStationWidgetKind)
+        WidgetCenter.shared.reloadTimelines(ofKind: TabbedMeridianWidgetConfig.widgetKind)
+        #endif
     }
 }

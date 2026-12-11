@@ -87,6 +87,12 @@ def backfill_legacy_us_to_usw1(
             "lat": r["lat"],
             "lon": r["lon"],
             "vehicle_updated_at": r["vehicle_updated_at"].isoformat() if r["vehicle_updated_at"] else None,
+            "closest_stop_id": None,
+            "closest_stop_offset_seconds": None,
+            "track_lat": None,
+            "track_lon": None,
+            "track_location_updated_at": None,
+            "distance_along_trip_meters": None,
         }
         buf.write((json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"))
         count += 1

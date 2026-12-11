@@ -1,0 +1,198 @@
+config {
+  type: "view",
+  schema: "soundly_transit_usw1",
+  name: "silver_eta_training_examples",
+  description: "Fast, zero-leakage multi-stop Link trajectory observations paired with realized downstream stop arrivals for GBDT residual ETA training.",
+  tags: ["daily", "silver", "ml"]
+}
+
+WITH current_feed AS (
+  SELECT feed_version_id
+  FROM ${ref("silver_gtfs_feed_versions")}
+  WHERE is_current = TRUE
+  ORDER BY activated_at DESC
+  LIMIT 1
+),
+gtfs_seq AS (
+  SELECT st.trip_id, st.stop_id, MIN(st.stop_sequence) AS stop_sequence
+  FROM ${ref("silver_gtfs_stop_times")} st
+  INNER JOIN current_feed cf ON cf.feed_version_id = st.feed_version_id
+  GROUP BY st.trip_id, st.stop_id
+),
+gtfs_stops AS (
+  SELECT s.stop_id, ANY_VALUE(s.lat) AS lat, ANY_VALUE(s.lon) AS lon
+  FROM ${ref("silver_gtfs_stops")} s
+  INNER JOIN current_feed cf ON cf.feed_version_id = s.feed_version_id
+  GROUP BY s.stop_id
+),
+arrivals_with_prev AS (
+  SELECT
+    service_date,
+    trip_id,
+    stop_id,
+    stop_name,
+    route_id,
+    scheduled_arrival,
+    predicted_arrival,
+    observed_at,
+    LAG(COALESCE(predicted_arrival, observed_at)) OVER (
+      PARTITION BY service_date, route_id, stop_id
+      ORDER BY COALESCE(predicted_arrival, observed_at)
+    ) AS prev_train_arrival_ts
+  FROM ${ref("silver_stop_arrivals")}
+  WHERE service_date >= DATE_SUB(CURRENT_DATE('America/Los_Angeles'), INTERVAL 60 DAY)
+    AND scheduled_arrival IS NOT NULL
+    AND predicted_arrival IS NOT NULL
+),
+alert_buckets AS (
+  SELECT
+    al.active_date,
+    bucket_5m,
+    al.affected_route_ids,
+    al.affected_stop_ids
+  FROM ${ref("silver_service_alerts")} al,
+  UNNEST(
+    GENERATE_TIMESTAMP_ARRAY(
+      TIMESTAMP_SECONDS(300 * DIV(UNIX_SECONDS(al.first_seen_at), 300)),
+      TIMESTAMP_SECONDS(
+        300 * DIV(
+          UNIX_SECONDS(
+            LEAST(
+              TIMESTAMP_ADD(GREATEST(al.last_seen_at, al.first_seen_at), INTERVAL 5 MINUTE),
+              TIMESTAMP_ADD(al.first_seen_at, INTERVAL 30 HOUR)
+            )
+          ),
+          300
+        )
+      ),
+      INTERVAL 5 MINUTE
+    )
+  ) AS bucket_5m
+  WHERE al.active_date >= DATE_SUB(CURRENT_DATE('America/Los_Angeles'), INTERVAL 60 DAY)
+),
+route_alert_buckets AS (
+  SELECT DISTINCT active_date, bucket_5m, route_id
+  FROM alert_buckets,
+  UNNEST(affected_route_ids) AS route_id
+  WHERE route_id IS NOT NULL
+),
+stop_alert_buckets AS (
+  SELECT DISTINCT active_date, bucket_5m, stop_id
+  FROM alert_buckets,
+  UNNEST(affected_stop_ids) AS stop_id
+  WHERE stop_id IS NOT NULL
+),
+obs_enriched AS (
+  SELECT
+    o.*,
+    TIMESTAMP_SECONDS(300 * DIV(UNIX_SECONDS(o.observed_at), 300)) AS bucket_5m,
+    o.schedule_deviation_seconds - LAG(o.schedule_deviation_seconds) OVER (
+      PARTITION BY o.service_date, o.trip_id
+      ORDER BY o.observed_at
+    ) AS deviation_momentum_sec
+  FROM ${ref("silver_trip_observations")} o
+  WHERE o.service_date >= DATE_SUB(CURRENT_DATE('America/Los_Angeles'), INTERVAL 60 DAY)
+    AND o.schedule_deviation_seconds IS NOT NULL
+),
+obs_with_headway_and_route_alert AS (
+  SELECT
+    o.*,
+    IF(
+      curr_arr.prev_train_arrival_ts IS NOT NULL
+      AND curr_arr.prev_train_arrival_ts <= o.observed_at,
+      TIMESTAMP_DIFF(o.observed_at, curr_arr.prev_train_arrival_ts, SECOND),
+      NULL
+    ) AS lead_train_headway_sec,
+    (ra.route_id IS NOT NULL) AS has_route_alert
+  FROM obs_enriched o
+  LEFT JOIN arrivals_with_prev curr_arr
+    ON curr_arr.service_date = o.service_date
+   AND curr_arr.trip_id = o.trip_id
+   AND curr_arr.stop_id = o.stop_id
+  LEFT JOIN route_alert_buckets ra
+    ON ra.active_date = o.service_date
+   AND ra.bucket_5m = o.bucket_5m
+   AND ra.route_id = o.route_id
+)
+SELECT
+  o.service_date,
+  o.observed_at,
+  o.route_id,
+  o.route_name,
+  o.trip_id,
+  o.direction_id,
+  o.headsign,
+  o.vehicle_id,
+  o.stop_id AS current_stop_id,
+  a.stop_id AS target_stop_id,
+  a.stop_name AS target_stop_name,
+  COALESCE(
+    seq_targ.stop_sequence - seq_curr.stop_sequence,
+    GREATEST(0, CAST(ROUND(TIMESTAMP_DIFF(a.scheduled_arrival, o.scheduled_arrival, SECOND) / 150.0) AS INT64))
+  ) AS stops_away,
+  a.scheduled_arrival,
+  TIMESTAMP_ADD(a.scheduled_arrival, INTERVAL o.schedule_deviation_seconds SECOND) AS oba_predicted_arrival,
+  a.predicted_arrival AS actual_arrival,
+  o.schedule_deviation_seconds AS current_schedule_deviation_sec,
+  o.deviation_momentum_sec,
+  o.next_stop_offset_seconds AS next_stop_offset_sec,
+  o.closest_stop_offset_seconds AS closest_stop_offset_sec,
+  TIMESTAMP_DIFF(
+    o.observed_at,
+    COALESCE(o.track_location_updated_at, o.vehicle_updated_at),
+    SECOND
+  ) AS telemetry_age_sec,
+  COALESCE(o.track_lat, o.lat) AS track_lat,
+  COALESCE(o.track_lon, o.lon) AS track_lon,
+  gs.lat AS target_stop_lat,
+  gs.lon AS target_stop_lon,
+  o.lead_train_headway_sec,
+  (o.has_route_alert OR sa.stop_id IS NOT NULL) AS has_active_alert,
+  TIMESTAMP_DIFF(
+    a.predicted_arrival,
+    TIMESTAMP_ADD(a.scheduled_arrival, INTERVAL o.schedule_deviation_seconds SECOND),
+    SECOND
+  ) AS y_residual_seconds
+FROM obs_with_headway_and_route_alert o
+INNER JOIN arrivals_with_prev a
+  ON a.service_date = o.service_date
+ AND a.trip_id = o.trip_id
+LEFT JOIN stop_alert_buckets sa
+  ON sa.active_date = o.service_date
+ AND sa.bucket_5m = o.bucket_5m
+ AND sa.stop_id = a.stop_id
+LEFT JOIN gtfs_seq seq_curr
+  ON seq_curr.trip_id = o.trip_id AND seq_curr.stop_id = o.stop_id
+LEFT JOIN gtfs_seq seq_targ
+  ON seq_targ.trip_id = a.trip_id AND seq_targ.stop_id = a.stop_id
+LEFT JOIN gtfs_stops gs
+  ON gs.stop_id = a.stop_id
+WHERE o.observed_at < a.observed_at
+  AND TIMESTAMP_DIFF(
+    TIMESTAMP_ADD(a.scheduled_arrival, INTERVAL o.schedule_deviation_seconds SECOND),
+    o.observed_at,
+    SECOND
+  ) BETWEEN 30 AND 1800
+  AND (seq_targ.stop_sequence IS NULL OR seq_curr.stop_sequence IS NULL OR seq_targ.stop_sequence >= seq_curr.stop_sequence)
+  AND ABS(
+    TIMESTAMP_DIFF(
+      a.predicted_arrival,
+      TIMESTAMP_ADD(a.scheduled_arrival, INTERVAL o.schedule_deviation_seconds SECOND),
+      SECOND
+    )
+  ) < 1800
+QUALIFY ROW_NUMBER() OVER (
+  PARTITION BY
+    o.service_date,
+    o.trip_id,
+    a.stop_id,
+    DIV(
+      TIMESTAMP_DIFF(
+        TIMESTAMP_ADD(a.scheduled_arrival, INTERVAL o.schedule_deviation_seconds SECOND),
+        o.observed_at,
+        SECOND
+      ),
+      180
+    )
+  ORDER BY FARM_FINGERPRINT(CONCAT(CAST(o.observed_at AS STRING), '|', a.stop_id))
+) = 1

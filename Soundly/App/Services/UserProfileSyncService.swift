@@ -934,9 +934,7 @@ final class UserProfileSyncService {
         lastSyncedSnapshot = remote
         lastPushedSnapshot = remote
         syncedGeneration = localMutationGeneration
-        #if canImport(WidgetKit)
-        WidgetCenter.shared.reloadTimelines(ofKind: "TransitWidget")
-        #endif
+        SharedStore.reloadAllTransitWidgets()
     }
 
     private func applyRemoteAvatar(_ remoteBase64: String, forUID uid: String) {

@@ -1030,11 +1030,11 @@ final class SoundlyTests: XCTestCase {
         )
         XCTAssertNil(store.activeWatch)
 
-        // 5. Watching on Home and losing Pro access invalidates Home watch
+        // 5. Watching on Home and losing Pro access preserves the Home watch (Watch a Train is free)
         store.toggleHomeWatch(arrival: trainA, stationName: "Roosevelt Station", isPro: true)
         XCTAssertTrue(store.isWatchingHomeArrival(trainA, stationName: "Roosevelt Station"))
         store.reconcile(activeRoutes: [routeA], estimates: [:], isPro: false, now: .now)
-        XCTAssertNil(store.activeWatch)
+        XCTAssertTrue(store.isWatchingHomeArrival(trainA, stationName: "Roosevelt Station"))
 
         // 6. Switching Home line filter from 2 Line -> 1 Line cancels an incompatible Home watch
         store.toggleHomeWatch(arrival: trainB, stationName: "Westlake Station", isPro: true)
@@ -3652,6 +3652,184 @@ final class SoundlyTests: XCTestCase {
         XCTAssertEqual(restoredPrompt.displayStationName, "Bellevue Downtown")
         XCTAssertEqual(restoredPrompt.lineLabel, "2 Line")
         XCTAssertEqual(restoredPrompt.tripID, "trip-line2-505")
+    }
+
+    // MARK: - Multi-Station Tabbed Meridian Widget Tests
+
+    func testTabbedMeridianResolveTabsCapsAtThreeAndDeduplicates() throws {
+        let suiteName = "SoundlyTests.TabbedMeridianResolve.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        defaults.set("Roosevelt Station", forKey: SharedStore.selectedStationIDKey)
+        SharedStore.recordRecentStationID("Capitol Hill Station", in: defaults)
+
+        // Unconfigured slots fall back to 3 personalized distinct stations
+        let unconfiguredTabs = TabbedMeridianWidgetConfig.resolveTabs(
+            configuredIDs: [nil, nil, nil],
+            in: defaults
+        )
+        XCTAssertEqual(unconfiguredTabs.count, 3)
+        XCTAssertEqual(unconfiguredTabs[0].id, "Roosevelt Station")
+        XCTAssertEqual(unconfiguredTabs[1].id, "Capitol Hill Station")
+        XCTAssertEqual(Set(unconfiguredTabs.map(\.id)).count, 3)
+
+        // Explicit configuration deduplicates, ignores "__none__", and enforces hard cap of 3
+        let configuredTabs = TabbedMeridianWidgetConfig.resolveTabs(
+            configuredIDs: [
+                "Westlake Station",
+                "Westlake Station",
+                TabbedMeridianWidgetConfig.noneStationID,
+                "Bellevue Downtown",
+                "SeaTac/Airport Station",
+                "Northgate Station",
+            ],
+            in: defaults
+        )
+        XCTAssertEqual(
+            configuredTabs.map(\.id),
+            ["Westlake Station", "Bellevue Downtown", "SeaTac/Airport Station"]
+        )
+
+        // 2-tab configuration with Tab 3 set to None produces exactly 2 tabs
+        let twoTabs = TabbedMeridianWidgetConfig.resolveTabs(
+            configuredIDs: [
+                "University of Washington Station",
+                "Westlake Station",
+                TabbedMeridianWidgetConfig.noneStationID,
+            ],
+            in: defaults
+        )
+        XCTAssertEqual(twoTabs.map(\.id), ["University of Washington Station", "Westlake Station"])
+
+        // All None safely falls back to 1 valid station so the Meridian is never empty
+        let allNoneFallback = TabbedMeridianWidgetConfig.resolveTabs(
+            configuredIDs: [
+                TabbedMeridianWidgetConfig.noneStationID,
+                TabbedMeridianWidgetConfig.noneStationID,
+                TabbedMeridianWidgetConfig.noneStationID,
+            ],
+            in: defaults
+        )
+        XCTAssertEqual(allNoneFallback.count, 1)
+        XCTAssertEqual(allNoneFallback.first?.id, "Roosevelt Station")
+    }
+
+    func testTabbedMeridianActiveTabSelectionIsolatesWidgetInstancesAndClearsOnSignOut() throws {
+        let suiteName = "SoundlyTests.TabbedMeridianActive.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let widgetATabs = try [
+            XCTUnwrap(TransitStation.stationPair(id: "Westlake Station")),
+            XCTUnwrap(TransitStation.stationPair(id: "Capitol Hill Station")),
+            XCTUnwrap(TransitStation.stationPair(id: "Bellevue Downtown")),
+        ]
+        let widgetBTabs = try [
+            XCTUnwrap(TransitStation.stationPair(id: "Roosevelt Station")),
+            XCTUnwrap(TransitStation.stationPair(id: "Northgate Station")),
+        ]
+
+        let sigA = TabbedMeridianWidgetConfig.configurationSignature(for: widgetATabs)
+        let sigB = TabbedMeridianWidgetConfig.configurationSignature(for: widgetBTabs)
+
+        XCTAssertEqual(TabbedMeridianWidgetConfig.activeStation(for: widgetATabs, in: defaults)?.id, "Westlake Station")
+        XCTAssertEqual(TabbedMeridianWidgetConfig.activeStation(for: widgetBTabs, in: defaults)?.id, "Roosevelt Station")
+
+        TabbedMeridianWidgetConfig.setActiveStation(
+            stationID: "Bellevue Downtown",
+            configurationSignature: sigA,
+            in: defaults
+        )
+        XCTAssertEqual(TabbedMeridianWidgetConfig.activeStation(for: widgetATabs, in: defaults)?.id, "Bellevue Downtown")
+        XCTAssertEqual(TabbedMeridianWidgetConfig.activeStation(for: widgetBTabs, in: defaults)?.id, "Roosevelt Station")
+
+        // Removing the selected tab via Edit Widget falls back cleanly to Tab 1
+        let editedATabs = Array(widgetATabs.prefix(2))
+        XCTAssertEqual(TabbedMeridianWidgetConfig.activeStation(for: editedATabs, in: defaults)?.id, "Westlake Station")
+
+        // Sign-out wipes active tab map
+        SharedStore.deactivateUserSession(in: defaults)
+        XCTAssertEqual(TabbedMeridianWidgetConfig.activeStation(for: widgetATabs, in: defaults)?.id, "Westlake Station")
+    }
+
+    func testTabbedMeridianFormattingKeepsAllStationsCompactForThreeTabs() throws {
+        for pair in TransitStation.allStationPairs {
+            let threeTabLabel = TabbedMeridianWidgetConfig.tabTitle(for: pair.name, tabCount: 3)
+            let twoTabLabel = TabbedMeridianWidgetConfig.tabTitle(for: pair.name, tabCount: 2)
+
+            XCTAssertFalse(threeTabLabel.isEmpty, "Empty 3-tab title for \(pair.name)")
+            XCTAssertFalse(threeTabLabel.contains("Station"), "Unstripped 'Station' suffix in \(threeTabLabel)")
+            XCTAssertLessThanOrEqual(
+                threeTabLabel.count,
+                14,
+                "3-tab pill label '\(threeTabLabel)' for \(pair.name) is too long for a 98pt capsule"
+            )
+            XCTAssertFalse(twoTabLabel.isEmpty)
+        }
+    }
+
+    func testMultiStationArrivalsCacheRetainsMultipleTabsSimultaneously() throws {
+        let suiteName = "SoundlyTests.MultiStationCache.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let now = Date()
+        let arrivalMs = Int64(now.addingTimeInterval(5 * 60).timeIntervalSince1970 * 1_000)
+
+        let westlake = try XCTUnwrap(TransitStation.stationPair(id: "Westlake Station"))
+        let capHill = try XCTUnwrap(TransitStation.stationPair(id: "Capitol Hill Station"))
+        let bellevue = try XCTUnwrap(TransitStation.stationPair(id: "Bellevue Downtown"))
+
+        let westlakeStops = [westlake.northboundStop.stopID, westlake.southboundStop.stopID]
+        let capHillStops = [capHill.northboundStop.stopID, capHill.southboundStop.stopID]
+        let bellevueStops = [bellevue.northboundStop.stopID, bellevue.southboundStop.stopID]
+
+        SharedStore.saveStationArrivalsCache(
+            stopIDs: westlakeStops,
+            arrivals: [Arrival(routeShortName: "1 Line", tripHeadsign: "Lynnwood City Center", scheduledArrivalTimeMs: arrivalMs, predictedArrivalTimeMs: arrivalMs, status: "On time")],
+            timestamp: now,
+            in: defaults
+        )
+        SharedStore.saveStationArrivalsCache(
+            stopIDs: capHillStops,
+            arrivals: [Arrival(routeShortName: "1 Line", tripHeadsign: "Federal Way Downtown", scheduledArrivalTimeMs: arrivalMs, predictedArrivalTimeMs: arrivalMs, status: "On time")],
+            timestamp: now,
+            in: defaults
+        )
+        SharedStore.saveStationArrivalsCache(
+            stopIDs: bellevueStops,
+            arrivals: [Arrival(routeShortName: "2 Line", tripHeadsign: "Downtown Redmond", scheduledArrivalTimeMs: arrivalMs, predictedArrivalTimeMs: arrivalMs, status: "On time")],
+            timestamp: now,
+            in: defaults
+        )
+
+        let cachedWestlake = try XCTUnwrap(SharedStore.loadStationArrivalsCache(forStopIDs: westlakeStops, maxAge: 75, now: now, in: defaults))
+        let cachedCapHill = try XCTUnwrap(SharedStore.loadStationArrivalsCache(forStopIDs: capHillStops, maxAge: 75, now: now, in: defaults))
+        let cachedBellevue = try XCTUnwrap(SharedStore.loadStationArrivalsCache(forStopIDs: bellevueStops, maxAge: 75, now: now, in: defaults))
+
+        XCTAssertEqual(cachedWestlake.arrivals.first?.tripHeadsign, "Lynnwood City Center")
+        XCTAssertEqual(cachedCapHill.arrivals.first?.tripHeadsign, "Federal Way Downtown")
+        XCTAssertEqual(cachedBellevue.arrivals.first?.routeLabel, "2 Line")
+    }
+
+    func testStationDeepLinkRoundTripsAndActivatesStation() throws {
+        let suiteName = "SoundlyTests.StationDeepLink.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let seatac = try XCTUnwrap(TransitStation.stationPair(id: "SeaTac/Airport Station"))
+        let bellevue = try XCTUnwrap(TransitStation.stationPair(id: "Bellevue Downtown"))
+
+        let url = try XCTUnwrap(ProDeepLink.stationURL(stationID: seatac.id))
+        XCTAssertFalse(ProDeepLink.isPaywallURL(url))
+        XCTAssertEqual(ProDeepLink.stationID(from: url), seatac.id)
+
+        SharedStore.activateDeepLinkedStation(bellevue, in: defaults)
+        XCTAssertEqual(defaults.string(forKey: SharedStore.selectedStationIDKey), bellevue.id)
+        XCTAssertEqual(defaults.string(forKey: SharedStore.selectedNorthboundStopIDKey), bellevue.northboundStop.stopID)
+        XCTAssertEqual(defaults.string(forKey: SharedStore.selectedSouthboundStopIDKey), bellevue.southboundStop.stopID)
+        XCTAssertEqual(defaults.string(forKey: SharedStore.selectedTransitMethodKey), TransitMethod.line2.rawValue)
     }
 }
 

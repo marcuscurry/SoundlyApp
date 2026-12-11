@@ -222,6 +222,8 @@ struct SettingsTabView: View {
 
                 alertsNavigationCard
 
+                commuteAlertsNavigationCard
+
                 feedbackNavigationCard
 
                 quickStartGuideCard
@@ -351,8 +353,8 @@ struct SettingsTabView: View {
 
                             Text(
                                 subscriptionManager.isPro
-                                    ? "Widgets, Live Island & unlimited routes active"
-                                    : "Widgets, Dynamic Island & 5s Turbo Refresh"
+                                    ? "Widgets, Turbo Refresh & unlimited routes active"
+                                    : "Widgets, more routes & 5s Turbo Refresh"
                             )
                             .font(.caption2)
                             .foregroundStyle(.secondary)
@@ -441,6 +443,39 @@ struct SettingsTabView: View {
                                 lineWidth: 0.75
                             )
                     )
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            .SettingsGlassSurface(cornerRadius: 22)
+            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 3b. Commute Alerts Card
+
+    private var commuteAlertsNavigationCard: some View {
+        NavigationLink {
+            CommuteAlertsView()
+        } label: {
+            HStack(spacing: 12) {
+                SettingsIconBadge(systemImage: "clock.badge.exclamationmark.fill", tint: .accentColor)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Commute Alerts")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.primary)
+                    Text("Delay and “leave now” alerts for your usual train")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
 
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
@@ -1014,9 +1049,7 @@ struct CustomizationSettingsView: View {
             }
         }
         .onChange(of: widgetTrainStyleRawValue) { _, _ in
-            #if canImport(WidgetKit)
-            WidgetCenter.shared.reloadTimelines(ofKind: "TransitWidget")
-            #endif
+            SharedStore.reloadAllTransitWidgets()
         }
     }
 
@@ -1106,7 +1139,7 @@ struct NotificationsAndTrackingSettingsView: View {
 
                         locationPermissionRow
 
-                        if subscriptionManager.isPro && !areLiveActivitiesEnabled {
+                        if !areLiveActivitiesEnabled {
                             Divider().padding(.leading, 60)
 
                             Button(action: openAppSettings) {

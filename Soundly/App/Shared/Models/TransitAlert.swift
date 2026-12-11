@@ -86,6 +86,11 @@ nonisolated struct TransitAlert: Codable, Hashable, Identifiable, Sendable {
     let consequences: [Consequence]?
     let affectedRouteShortNames: [String]?
 
+    /// Display values (cleaned title/body, link, line pills, category, tag) parsed once at construction.
+    /// The parsing pipeline runs dozens of regex passes, so recomputing it on every SwiftUI body
+    /// evaluation (e.g. each frame while the service-alert dropdown animates or scrolls) caused visible lag.
+    private var derived = DerivedContent()
+
     nonisolated init(
         id: String,
         summary: LocalizedStringValue? = nil,
@@ -110,6 +115,7 @@ nonisolated struct TransitAlert: Codable, Hashable, Identifiable, Sendable {
         self.allAffects = allAffects
         self.consequences = consequences
         self.affectedRouteShortNames = affectedRouteShortNames
+        self.derived = computeDerivedContent()
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -167,6 +173,8 @@ nonisolated struct TransitAlert: Codable, Hashable, Identifiable, Sendable {
         } else {
             self.allAffects = try container.decodeIfPresent([AffectedEntity].self, forKey: .affects)
         }
+
+        self.derived = computeDerivedContent()
     }
 
     nonisolated func encode(to encoder: Encoder) throws {
@@ -217,6 +225,10 @@ nonisolated struct TransitAlert: Codable, Hashable, Identifiable, Sendable {
     /// Identifies which Link lines (`1 Line`, `2 Line`) this alert explicitly targets.
     /// Returns an empty array for station-wide or system-wide alerts that apply across lines.
     nonisolated var affectedLines: [TransitMethod] {
+        derived.affectedLines
+    }
+
+    nonisolated private func computeAffectedLines() -> [TransitMethod] {
         var foundLine1 = false
         var foundLine2 = false
 
@@ -279,15 +291,19 @@ nonisolated struct TransitAlert: Codable, Hashable, Identifiable, Sendable {
     }
 
     nonisolated var cleanTitle: String {
-        parsedContent.title
+        derived.title
     }
 
     nonisolated var cleanDescription: String? {
-        parsedContent.body
+        derived.body
     }
 
     nonisolated var bodyBlocks: [BodyBlock] {
-        guard let body = cleanDescription, !body.isEmpty else {
+        derived.bodyBlocks
+    }
+
+    nonisolated private static func makeBodyBlocks(from body: String?) -> [BodyBlock] {
+        guard let body, !body.isEmpty else {
             return []
         }
 
@@ -324,7 +340,7 @@ nonisolated struct TransitAlert: Codable, Hashable, Identifiable, Sendable {
     }
 
     nonisolated var resolvedURL: URL? {
-        parsedContent.url
+        derived.url
     }
 
     nonisolated var linkLabelText: String {
@@ -338,25 +354,39 @@ nonisolated struct TransitAlert: Codable, Hashable, Identifiable, Sendable {
     }
 
     nonisolated var hasAdditionalDetails: Bool {
-        !bodyBlocks.isEmpty || resolvedURL != nil
+        !derived.bodyBlocks.isEmpty || derived.url != nil
     }
 
     nonisolated var isHolidayAlert: Bool {
+        derived.isHolidayAlert
+    }
+
+    nonisolated private static func resolveIsHolidayAlert(reason: String?, title: String) -> Bool {
         if reason?.lowercased() == "holiday" {
             return true
         }
-        let lowerTitle = cleanTitle.lowercased()
+        let lowerTitle = title.lowercased()
         return lowerTitle.contains("holiday schedule") || lowerTitle.contains("holiday service")
     }
 
     nonisolated var category: Category {
+        derived.category
+    }
+
+    nonisolated private static func resolveCategory(
+        isHolidayAlert: Bool,
+        severity: String?,
+        consequences: [Consequence]?,
+        title: String,
+        body: String?
+    ) -> Category {
         if isHolidayAlert {
             return .scheduleAdvisory
         }
 
         let sev = (severity ?? "").lowercased()
         let conditions = (consequences ?? []).compactMap { $0.condition?.uppercased() }
-        let lowerCombined = "\(cleanTitle) \(cleanDescription ?? "")".lowercased()
+        let lowerCombined = "\(title) \(body ?? "")".lowercased()
 
         // Facility / accessibility notices (elevators, escalators, parking, ORCA machines)
         let mentionsFacility =
@@ -412,6 +442,10 @@ nonisolated struct TransitAlert: Codable, Hashable, Identifiable, Sendable {
 
     /// Concise human-readable tag for the alert's cause or effect (never raw codes like `Unknown_Cause`).
     nonisolated var metadataTagText: String? {
+        derived.metadataTagText
+    }
+
+    nonisolated private func resolveMetadataTagText(category: Category, isHolidayAlert: Bool) -> String? {
         if let effect = formattedEffect {
             return effect
         }
@@ -434,6 +468,45 @@ nonisolated struct TransitAlert: Codable, Hashable, Identifiable, Sendable {
         let title: String
         let body: String?
         let url: URL?
+    }
+
+    /// Cached derived display values. Always compares equal / hashes to nothing because it is a pure
+    /// function of the stored source fields, which already drive `TransitAlert`'s synthesized `Hashable`.
+    nonisolated private struct DerivedContent: Hashable, @unchecked Sendable {
+        var title: String = "Service Alert"
+        var body: String? = nil
+        var url: URL? = nil
+        var bodyBlocks: [BodyBlock] = []
+        var affectedLines: [TransitMethod] = []
+        var isHolidayAlert: Bool = false
+        var category: Category = .serviceDisruption
+        var metadataTagText: String? = nil
+
+        nonisolated static func == (lhs: DerivedContent, rhs: DerivedContent) -> Bool { true }
+        nonisolated func hash(into hasher: inout Hasher) {}
+    }
+
+    /// Runs the full parsing pipeline exactly once per alert value.
+    nonisolated private func computeDerivedContent() -> DerivedContent {
+        let parsed = parsedContent
+        let isHoliday = Self.resolveIsHolidayAlert(reason: reason, title: parsed.title)
+        let resolvedCategory = Self.resolveCategory(
+            isHolidayAlert: isHoliday,
+            severity: severity,
+            consequences: consequences,
+            title: parsed.title,
+            body: parsed.body
+        )
+        return DerivedContent(
+            title: parsed.title,
+            body: parsed.body,
+            url: parsed.url,
+            bodyBlocks: Self.makeBodyBlocks(from: parsed.body),
+            affectedLines: computeAffectedLines(),
+            isHolidayAlert: isHoliday,
+            category: resolvedCategory,
+            metadataTagText: resolveMetadataTagText(category: resolvedCategory, isHolidayAlert: isHoliday)
+        )
     }
 
     nonisolated private var rawCleanedSummary: String {

@@ -154,8 +154,6 @@ struct StationPickerView: View {
     }
 
     private func reloadTransitWidget() {
-        #if canImport(WidgetKit)
-        WidgetCenter.shared.reloadTimelines(ofKind: "TransitWidget")
-        #endif
+        SharedStore.reloadAllTransitWidgets()
     }
 }

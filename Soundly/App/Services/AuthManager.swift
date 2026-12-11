@@ -645,9 +645,7 @@ final class AuthManager {
     }
 
     private func reloadWidgetTimelines() {
-        #if canImport(WidgetKit)
-        WidgetCenter.shared.reloadTimelines(ofKind: "TransitWidget")
-        #endif
+        SharedStore.reloadAllTransitWidgets()
     }
 
     private static func topPresentingViewController() -> UIViewController? {

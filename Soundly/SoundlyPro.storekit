@@ -89,7 +89,7 @@
       "id" : "2149A8E1",
       "localizations" : [
         {
-          "description" : "Widgets, Live Activities, Unlimited Routes, and Turbo Refresh.",
+          "description" : "Widgets, 10 routes, Turbo Refresh, and Pro commuter perks.",
           "displayName" : "Soundly Pro",
           "locale" : "en_US"
         }
@@ -164,14 +164,14 @@
           "internalID" : "6F9A2101",
           "introductoryOffer" : {
             "displayPrice" : "0.00",
-            "internalID" : "1NTR0001",
+            "internalID" : "1A7E0001",
             "numberOfPeriods" : 1,
             "paymentMode" : "free",
             "subscriptionPeriod" : "P1M"
           },
           "localizations" : [
             {
-              "description" : "Widgets, Live Activities, 10 routes & Turbo Refresh.",
+              "description" : "Widgets, 10 routes & Turbo Refresh.",
               "displayName" : "Soundly Pro: Commuter",
               "locale" : "en_US"
             }
@@ -196,7 +196,7 @@
           "introductoryOffer" : null,
           "localizations" : [
             {
-              "description" : "Widgets, Live Activities, 10 routes & Turbo Refresh.",
+              "description" : "Widgets, 10 routes & Turbo Refresh.",
               "displayName" : "Soundly Pro: Explorer",
               "locale" : "en_US"
             }

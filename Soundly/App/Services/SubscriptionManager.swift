@@ -406,14 +406,11 @@ final class SubscriptionManager {
         let changed = currentEffective != lastEffectiveIsPro
         lastEffectiveIsPro = currentEffective
 
-        if !currentEffective {
-            LiveActivityManager.shared.stopAllActivities()
-        }
+        // Live Activities are free, so an entitlement refresh (which runs on every foreground)
+        // must never end a running countdown.
 
         if changed {
-            #if canImport(WidgetKit)
-            WidgetCenter.shared.reloadTimelines(ofKind: "TransitWidget")
-            #endif
+            SharedStore.reloadAllTransitWidgets()
         }
     }
 

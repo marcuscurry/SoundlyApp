@@ -26,11 +26,16 @@ SILVER_OBS_TABLE = "silver_trip_observations"
 SILVER_QUARANTINE_TABLE = "silver_quarantine_anomalies"
 SILVER_ARRIVALS_TABLE = "silver_stop_arrivals"
 SILVER_ALERTS_TABLE = "silver_service_alerts"
+SILVER_SHADOW_PREDS_TABLE = "silver_eta_shadow_predictions"
+SILVER_RIDER_FEEDBACK_TABLE = "silver_rider_arrival_feedback"
 COMPAT_STOP_ARRIVALS_VIEW = "stop_arrivals"
 
 GOLD_RELIABILITY_TABLE = "gold_station_reliability_hourly"
 GOLD_ACCURACY_TABLE = "gold_prediction_accuracy_horizon"
 GOLD_HEALTH_TABLE = "gold_daily_system_health"
+GOLD_ETA_BACKTEST_TABLE = "gold_eta_model_backtest_metrics"
+GOLD_SHADOW_FEEDBACK_TABLE = "gold_eta_shadow_vs_feedback"
+GOLD_SHADOW_TELEMETRY_TABLE = "gold_eta_shadow_vs_telemetry"
 
 FIRESTORE_FALLBACK_COLLECTION = "schedule_fallback"
 LONG_TERM_RETENTION_DAYS = 1095  # 3 years for compact Silver arrivals & Gold marts
@@ -56,6 +61,12 @@ SILVER_OBS_SCHEMA = [
     ("lat", "FLOAT64", "NULLABLE"),
     ("lon", "FLOAT64", "NULLABLE"),
     ("vehicle_updated_at", "TIMESTAMP", "NULLABLE"),
+    ("closest_stop_id", "STRING", "NULLABLE"),
+    ("closest_stop_offset_seconds", "INT64", "NULLABLE"),
+    ("track_lat", "FLOAT64", "NULLABLE"),
+    ("track_lon", "FLOAT64", "NULLABLE"),
+    ("track_location_updated_at", "TIMESTAMP", "NULLABLE"),
+    ("distance_along_trip_meters", "FLOAT64", "NULLABLE"),
 ]
 
 SILVER_ARRIVALS_SCHEMA = [
@@ -126,6 +137,121 @@ GOLD_HEALTH_SCHEMA = [
     ("distinct_alerts", "INT64", "REQUIRED"),
 ]
 
+SILVER_SHADOW_PREDS_SCHEMA = [
+    ("service_date", "DATE", "REQUIRED"),
+    ("observed_at", "TIMESTAMP", "REQUIRED"),
+    ("model_version", "STRING", "REQUIRED"),
+    ("route_id", "STRING", "REQUIRED"),
+    ("route_name", "STRING", "NULLABLE"),
+    ("trip_id", "STRING", "REQUIRED"),
+    ("vehicle_id", "STRING", "NULLABLE"),
+    ("stop_id", "STRING", "REQUIRED"),
+    ("stops_away", "INT64", "NULLABLE"),
+    ("scheduled_arrival", "TIMESTAMP", "NULLABLE"),
+    ("oba_predicted_arrival", "TIMESTAMP", "REQUIRED"),
+    ("empirical_predicted_arrival", "TIMESTAMP", "REQUIRED"),
+    ("predicted_residual_seconds", "FLOAT64", "REQUIRED"),
+    ("current_schedule_deviation_seconds", "INT64", "NULLABLE"),
+    ("telemetry_age_seconds", "FLOAT64", "NULLABLE"),
+    ("source", "STRING", "REQUIRED"),
+]
+
+SILVER_RIDER_FEEDBACK_SCHEMA = [
+    ("service_date", "DATE", "REQUIRED"),
+    ("feedback_id", "STRING", "REQUIRED"),
+    ("created_at", "TIMESTAMP", "REQUIRED"),
+    ("uid_hash", "STRING", "REQUIRED"),
+    ("accuracy_rating", "STRING", "REQUIRED"),
+    ("boarding_station_name", "STRING", "REQUIRED"),
+    ("line_label", "STRING", "REQUIRED"),
+    ("headsign", "STRING", "NULLABLE"),
+    ("trip_id", "STRING", "NULLABLE"),
+    ("vehicle_id", "STRING", "NULLABLE"),
+    ("scheduled_arrival", "TIMESTAMP", "NULLABLE"),
+    ("oba_predicted_arrival", "TIMESTAMP", "NULLABLE"),
+    ("app_expected_arrival", "TIMESTAMP", "NULLABLE"),
+    ("prompted_at", "TIMESTAMP", "NULLABLE"),
+    ("is_realtime_predicted", "BOOL", "NULLABLE"),
+    ("environment", "STRING", "NULLABLE"),
+]
+
+GOLD_ETA_BACKTEST_SCHEMA = [
+    ("evaluated_at", "TIMESTAMP", "REQUIRED"),
+    ("model_version", "STRING", "REQUIRED"),
+    ("split_name", "STRING", "REQUIRED"),
+    ("route_id", "STRING", "REQUIRED"),
+    ("horizon_minutes_bucket", "INT64", "REQUIRED"),
+    ("sample_count", "INT64", "REQUIRED"),
+    ("oba_mae_seconds", "FLOAT64", "REQUIRED"),
+    ("gbdt_mae_seconds", "FLOAT64", "REQUIRED"),
+    ("mae_improvement_pct", "FLOAT64", "REQUIRED"),
+    ("oba_p50_abs_error_seconds", "FLOAT64", "REQUIRED"),
+    ("gbdt_p50_abs_error_seconds", "FLOAT64", "REQUIRED"),
+    ("oba_p90_abs_error_seconds", "FLOAT64", "REQUIRED"),
+    ("gbdt_p90_abs_error_seconds", "FLOAT64", "REQUIRED"),
+    ("oba_within_60s_rate", "FLOAT64", "REQUIRED"),
+    ("gbdt_within_60s_rate", "FLOAT64", "REQUIRED"),
+    ("oba_optimistic_early_rate", "FLOAT64", "REQUIRED"),
+    ("gbdt_optimistic_early_rate", "FLOAT64", "REQUIRED"),
+]
+
+GOLD_SHADOW_FEEDBACK_SCHEMA = [
+    ("evaluated_at", "TIMESTAMP", "REQUIRED"),
+    ("feedback_id", "STRING", "REQUIRED"),
+    ("service_date", "DATE", "REQUIRED"),
+    ("model_version", "STRING", "REQUIRED"),
+    ("boarding_station_name", "STRING", "REQUIRED"),
+    ("line_label", "STRING", "REQUIRED"),
+    ("trip_id", "STRING", "NULLABLE"),
+    ("accuracy_rating", "STRING", "REQUIRED"),
+    ("oba_predicted_arrival", "TIMESTAMP", "NULLABLE"),
+    ("empirical_predicted_arrival", "TIMESTAMP", "NULLABLE"),
+    ("realized_stop_arrival", "TIMESTAMP", "NULLABLE"),
+    ("predicted_residual_seconds", "FLOAT64", "NULLABLE"),
+    ("realized_oba_error_seconds", "FLOAT64", "NULLABLE"),
+    ("realized_empirical_error_seconds", "FLOAT64", "NULLABLE"),
+    ("agrees_with_rider_direction", "BOOL", "NULLABLE"),
+]
+
+GOLD_SHADOW_TELEMETRY_SCHEMA = [
+    ("computed_at", "TIMESTAMP", "REQUIRED"),
+    ("model_version", "STRING", "REQUIRED"),
+    ("route_id", "STRING", "REQUIRED"),
+    ("horizon_minutes_bucket", "INT64", "REQUIRED"),
+    ("sample_predictions_30d", "INT64", "REQUIRED"),
+    ("oba_mae_seconds_30d", "FLOAT64", "NULLABLE"),
+    ("empirical_mae_seconds_30d", "FLOAT64", "NULLABLE"),
+    ("mae_improvement_pct_30d", "FLOAT64", "NULLABLE"),
+    ("oba_p90_abs_error_seconds_30d", "FLOAT64", "NULLABLE"),
+    ("empirical_p90_abs_error_seconds_30d", "FLOAT64", "NULLABLE"),
+    ("oba_within_60s_rate_30d", "FLOAT64", "NULLABLE"),
+    ("empirical_within_60s_rate_30d", "FLOAT64", "NULLABLE"),
+    ("oba_optimistic_early_rate_30d", "FLOAT64", "NULLABLE"),
+    ("empirical_optimistic_early_rate_30d", "FLOAT64", "NULLABLE"),
+]
+
+
+def _append_missing_nullable_columns(bq_client, table_ref: str, schema_tuples: list[tuple[str, str, str]]) -> None:
+    """Idempotently append newly introduced NULLABLE columns to an existing BigQuery table."""
+    from google.cloud import bigquery
+
+    try:
+        existing = bq_client.get_table(table_ref)
+    except Exception:
+        return
+    existing_cols = getattr(existing, "schema", None)
+    if not isinstance(existing_cols, (list, tuple)):
+        return
+    present = {field.name for field in existing_cols}
+    additions = [
+        bigquery.SchemaField(name, kind, mode=mode)
+        for name, kind, mode in schema_tuples
+        if name not in present and mode == "NULLABLE"
+    ]
+    if additions:
+        existing.schema = list(existing_cols) + additions
+        bq_client.update_table(existing, ["schema"])
+
 
 def ensure_silver_and_gold_objects(bq_client) -> str:
     """Create idempotent Silver/Gold partitioned tables and compatibility `stop_arrivals` view."""
@@ -172,11 +298,26 @@ def ensure_silver_and_gold_objects(bq_client) -> str:
             LONG_TERM_RETENTION_DAYS,
             ["route_id"],
         ),
+        (
+            SILVER_SHADOW_PREDS_TABLE,
+            SILVER_SHADOW_PREDS_SCHEMA,
+            "service_date",
+            collector.BRONZE_RETENTION_DAYS,
+            ["route_id", "stop_id", "model_version"],
+        ),
+        (
+            SILVER_RIDER_FEEDBACK_TABLE,
+            SILVER_RIDER_FEEDBACK_SCHEMA,
+            "service_date",
+            LONG_TERM_RETENTION_DAYS,
+            ["line_label", "boarding_station_name"],
+        ),
     ]
 
     for name, schema_tuples, part_col, exp_days, cluster_cols in partitioned_defs:
+        table_ref = f"{dataset_ref}.{name}"
         table = bigquery.Table(
-            f"{dataset_ref}.{name}",
+            table_ref,
             schema=[bigquery.SchemaField(n, k, mode=m) for n, k, m in schema_tuples],
         )
         table.time_partitioning = bigquery.TimePartitioning(
@@ -186,10 +327,14 @@ def ensure_silver_and_gold_objects(bq_client) -> str:
         )
         table.clustering_fields = cluster_cols
         bq_client.create_table(table, exists_ok=True)
+        _append_missing_nullable_columns(bq_client, table_ref, schema_tuples)
 
     unpartitioned_gold = [
         (GOLD_RELIABILITY_TABLE, GOLD_RELIABILITY_SCHEMA, ["route_id", "stop_id", "hour_pt"]),
         (GOLD_ACCURACY_TABLE, GOLD_ACCURACY_SCHEMA, ["route_id", "horizon_minutes_bucket"]),
+        (GOLD_ETA_BACKTEST_TABLE, GOLD_ETA_BACKTEST_SCHEMA, ["model_version", "route_id", "horizon_minutes_bucket"]),
+        (GOLD_SHADOW_FEEDBACK_TABLE, GOLD_SHADOW_FEEDBACK_SCHEMA, ["model_version", "line_label", "accuracy_rating"]),
+        (GOLD_SHADOW_TELEMETRY_TABLE, GOLD_SHADOW_TELEMETRY_SCHEMA, ["model_version", "route_id", "horizon_minutes_bucket"]),
     ]
     for name, schema_tuples, cluster_cols in unpartitioned_gold:
         table = bigquery.Table(
@@ -260,6 +405,12 @@ def build_silver_transaction_sql(dataset_ref: str, lookback_days: int = 1) -> st
         SAFE_CAST(JSON_VALUE(entry, '$.status.position.lat') AS FLOAT64) AS lat,
         SAFE_CAST(JSON_VALUE(entry, '$.status.position.lon') AS FLOAT64) AS lon,
         SAFE_CAST(JSON_VALUE(entry, '$.status.lastUpdateTime') AS INT64) AS last_update_ms,
+        NULLIF(JSON_VALUE(entry, '$.status.closestStop'), '') AS closest_stop_id,
+        SAFE_CAST(JSON_VALUE(entry, '$.status.closestStopTimeOffset') AS INT64) AS closest_stop_offset_seconds,
+        SAFE_CAST(JSON_VALUE(entry, '$.status.lastKnownLocation.lat') AS FLOAT64) AS track_lat,
+        SAFE_CAST(JSON_VALUE(entry, '$.status.lastKnownLocation.lon') AS FLOAT64) AS track_lon,
+        SAFE_CAST(JSON_VALUE(entry, '$.status.lastLocationUpdateTime') AS INT64) AS last_location_update_ms,
+        SAFE_CAST(JSON_VALUE(entry, '$.status.distanceAlongTrip') AS FLOAT64) AS distance_along_trip_meters,
         (
           SELECT SAFE_CAST(JSON_VALUE(st, '$.arrivalTime') AS INT64)
           FROM UNNEST(JSON_QUERY_ARRAY(entry, '$.schedule.stopTimes')) AS st
@@ -281,7 +432,12 @@ def build_silver_transaction_sql(dataset_ref: str, lookback_days: int = 1) -> st
           WHERE JSON_VALUE(s, '$.id') = JSON_VALUE(entry, '$.status.nextStop')
           LIMIT 1
         ) AS stop_name,
-        b.raw_payload
+        ARRAY(
+          SELECT AS STRUCT
+            JSON_VALUE(r, '$.id') AS id,
+            JSON_VALUE(r, '$.shortName') AS short_name
+          FROM UNNEST(JSON_QUERY_ARRAY(b.raw_payload, '$.data.references.routes')) AS r
+        ) AS route_refs
       FROM `{bronze_tbl}` AS b,
       UNNEST(JSON_QUERY_ARRAY(b.raw_payload, '$.data.list')) AS entry
       WHERE b.service_date_pt >= min_service_date
@@ -293,9 +449,9 @@ def build_silver_transaction_sql(dataset_ref: str, lookback_days: int = 1) -> st
         batch_id,
         COALESCE(trip_ref.route_id, queried_route_id) AS route_id,
         (
-          SELECT JSON_VALUE(r, '$.shortName')
-          FROM UNNEST(JSON_QUERY_ARRAY(raw_payload, '$.data.references.routes')) AS r
-          WHERE JSON_VALUE(r, '$.id') = COALESCE(trip_ref.route_id, queried_route_id)
+          SELECT rr.short_name
+          FROM UNNEST(route_refs) AS rr
+          WHERE rr.id = COALESCE(trip_ref.route_id, queried_route_id)
           LIMIT 1
         ) AS route_name,
         trip_id,
@@ -320,6 +476,16 @@ def build_silver_transaction_sql(dataset_ref: str, lookback_days: int = 1) -> st
         lat,
         lon,
         IF(last_update_ms IS NOT NULL AND last_update_ms > 0, TIMESTAMP_MILLIS(last_update_ms), NULL) AS vehicle_updated_at,
+        closest_stop_id,
+        closest_stop_offset_seconds,
+        IF(track_lat = 0 AND track_lon = 0, NULL, track_lat) AS track_lat,
+        IF(track_lat = 0 AND track_lon = 0, NULL, track_lon) AS track_lon,
+        IF(
+          last_location_update_ms IS NOT NULL AND last_location_update_ms > 0,
+          TIMESTAMP_MILLIS(last_location_update_ms),
+          NULL
+        ) AS track_location_updated_at,
+        distance_along_trip_meters,
         ingested_at
       FROM unpacked
       WHERE is_predicted = TRUE
@@ -365,7 +531,13 @@ def build_silver_transaction_sql(dataset_ref: str, lookback_days: int = 1) -> st
         phase = S.phase,
         lat = S.lat,
         lon = S.lon,
-        vehicle_updated_at = S.vehicle_updated_at
+        vehicle_updated_at = S.vehicle_updated_at,
+        closest_stop_id = COALESCE(S.closest_stop_id, T.closest_stop_id),
+        closest_stop_offset_seconds = COALESCE(S.closest_stop_offset_seconds, T.closest_stop_offset_seconds),
+        track_lat = COALESCE(S.track_lat, T.track_lat),
+        track_lon = COALESCE(S.track_lon, T.track_lon),
+        track_location_updated_at = COALESCE(S.track_location_updated_at, T.track_location_updated_at),
+        distance_along_trip_meters = COALESCE(S.distance_along_trip_meters, T.distance_along_trip_meters)
     WHEN NOT MATCHED THEN
       INSERT ROW;
 
@@ -534,6 +706,8 @@ def build_gold_transaction_sql(dataset_ref: str) -> str:
     rel_tbl = f"{dataset_ref}.{GOLD_RELIABILITY_TABLE}"
     acc_tbl = f"{dataset_ref}.{GOLD_ACCURACY_TABLE}"
     health_tbl = f"{dataset_ref}.{GOLD_HEALTH_TABLE}"
+    shadow_preds_tbl = f"{dataset_ref}.{SILVER_SHADOW_PREDS_TABLE}"
+    shadow_tel_tbl = f"{dataset_ref}.{GOLD_SHADOW_TELEMETRY_TABLE}"
 
     return f"""
     DECLARE cutoff_30d DATE DEFAULT DATE_SUB(CURRENT_DATE('America/Los_Angeles'), INTERVAL 30 DAY);
@@ -571,7 +745,7 @@ def build_gold_transaction_sql(dataset_ref: str) -> str:
       AND schedule_deviation_seconds IS NOT NULL
     GROUP BY route_id, direction_id, stop_id, day_of_week, hour_pt;
 
-    -- 2. Prediction Accuracy Horizon (15m, 10m, 5m, 2m out vs. final station arrival).
+    -- 2. Prediction Accuracy Horizon (20m, 15m, 10m, 5m, 2m out across multi-stop trajectories vs. final station arrival).
     TRUNCATE TABLE `{acc_tbl}`;
     INSERT INTO `{acc_tbl}`
     SELECT
@@ -590,16 +764,23 @@ def build_gold_transaction_sql(dataset_ref: str) -> str:
           WHEN TIMESTAMP_DIFF(a.predicted_arrival, o.observed_at, MINUTE) BETWEEN 4 AND 7 THEN 5
           WHEN TIMESTAMP_DIFF(a.predicted_arrival, o.observed_at, MINUTE) BETWEEN 8 AND 12 THEN 10
           WHEN TIMESTAMP_DIFF(a.predicted_arrival, o.observed_at, MINUTE) BETWEEN 13 AND 18 THEN 15
+          WHEN TIMESTAMP_DIFF(a.predicted_arrival, o.observed_at, MINUTE) BETWEEN 19 AND 25 THEN 20
           ELSE NULL
         END AS horizon_minutes_bucket,
-        ABS(TIMESTAMP_DIFF(o.predicted_arrival, a.predicted_arrival, SECOND)) AS abs_error_sec
+        ABS(
+          TIMESTAMP_DIFF(
+            TIMESTAMP_ADD(a.scheduled_arrival, INTERVAL o.schedule_deviation_seconds SECOND),
+            a.predicted_arrival,
+            SECOND
+          )
+        ) AS abs_error_sec
       FROM `{obs_tbl}` o
       INNER JOIN `{arr_tbl}` a
         ON a.service_date = o.service_date
        AND a.trip_id = o.trip_id
-       AND a.stop_id = o.stop_id
       WHERE o.service_date >= cutoff_30d
-        AND o.predicted_arrival IS NOT NULL
+        AND o.schedule_deviation_seconds IS NOT NULL
+        AND a.scheduled_arrival IS NOT NULL
         AND a.predicted_arrival IS NOT NULL
         AND o.observed_at <= a.observed_at
     )
@@ -662,6 +843,54 @@ def build_gold_transaction_sql(dataset_ref: str) -> str:
         distinct_alerts = S.distinct_alerts
     WHEN NOT MATCHED THEN
       INSERT ROW;
+
+    -- 4. Live Shadow Empirical ETA Scorecard vs. Realized Station Arrivals (Rolling 30d).
+    TRUNCATE TABLE `{shadow_tel_tbl}`;
+    INSERT INTO `{shadow_tel_tbl}`
+    WITH joined AS (
+      SELECT
+        s.model_version,
+        s.route_id,
+        CASE
+          WHEN TIMESTAMP_DIFF(a.predicted_arrival, s.observed_at, MINUTE) BETWEEN 1 AND 3 THEN 2
+          WHEN TIMESTAMP_DIFF(a.predicted_arrival, s.observed_at, MINUTE) BETWEEN 4 AND 7 THEN 5
+          WHEN TIMESTAMP_DIFF(a.predicted_arrival, s.observed_at, MINUTE) BETWEEN 8 AND 12 THEN 10
+          WHEN TIMESTAMP_DIFF(a.predicted_arrival, s.observed_at, MINUTE) BETWEEN 13 AND 18 THEN 15
+          WHEN TIMESTAMP_DIFF(a.predicted_arrival, s.observed_at, MINUTE) BETWEEN 19 AND 25 THEN 20
+          ELSE NULL
+        END AS horizon_minutes_bucket,
+        TIMESTAMP_DIFF(a.predicted_arrival, s.oba_predicted_arrival, SECOND) AS oba_lag_sec,
+        TIMESTAMP_DIFF(a.predicted_arrival, s.empirical_predicted_arrival, SECOND) AS empirical_lag_sec
+      FROM `{shadow_preds_tbl}` s
+      INNER JOIN `{arr_tbl}` a
+        ON a.service_date = s.service_date
+       AND a.trip_id = s.trip_id
+       AND a.stop_id = s.stop_id
+      WHERE s.service_date >= cutoff_30d
+        AND a.predicted_arrival IS NOT NULL
+        AND s.observed_at <= a.observed_at
+    )
+    SELECT
+      CURRENT_TIMESTAMP() AS computed_at,
+      model_version,
+      route_id,
+      horizon_minutes_bucket,
+      COUNT(*) AS sample_predictions_30d,
+      AVG(ABS(oba_lag_sec)) AS oba_mae_seconds_30d,
+      AVG(ABS(empirical_lag_sec)) AS empirical_mae_seconds_30d,
+      SAFE_DIVIDE(
+        AVG(ABS(oba_lag_sec)) - AVG(ABS(empirical_lag_sec)),
+        NULLIF(AVG(ABS(oba_lag_sec)), 0)
+      ) * 100.0 AS mae_improvement_pct_30d,
+      CAST(APPROX_QUANTILES(ABS(oba_lag_sec), 100)[OFFSET(90)] AS FLOAT64) AS oba_p90_abs_error_seconds_30d,
+      CAST(APPROX_QUANTILES(ABS(empirical_lag_sec), 100)[OFFSET(90)] AS FLOAT64) AS empirical_p90_abs_error_seconds_30d,
+      AVG(IF(ABS(oba_lag_sec) <= 60, 1.0, 0.0)) AS oba_within_60s_rate_30d,
+      AVG(IF(ABS(empirical_lag_sec) <= 60, 1.0, 0.0)) AS empirical_within_60s_rate_30d,
+      AVG(IF(oba_lag_sec > 45, 1.0, 0.0)) AS oba_optimistic_early_rate_30d,
+      AVG(IF(empirical_lag_sec > 45, 1.0, 0.0)) AS empirical_optimistic_early_rate_30d
+    FROM joined
+    WHERE horizon_minutes_bucket IS NOT NULL
+    GROUP BY model_version, route_id, horizon_minutes_bucket;
 
     COMMIT TRANSACTION;
     """
@@ -838,9 +1067,28 @@ def run_gold_elt_and_export_fallback(bq_client=None, fs_client=None) -> dict:
     gold_sql = build_gold_transaction_sql(dataset_ref)
     bq_client.query(gold_sql, location=collector.DATASET_LOCATION).result()
     exported_stops = export_static_fallback_to_firestore(bq_client=bq_client, fs_client=fs_client)
+    feedback_synced = 0
+    try:
+        import os
+        import eta_shadow
+
+        if os.environ.get("ETA_FEEDBACK_SYNC_ENABLED", "true").lower() == "true":
+            fb_res = eta_shadow.sync_and_evaluate_rider_feedback(
+                bq_client=bq_client,
+                fs_client=fs_client,
+            )
+            feedback_synced = int(fb_res.get("synced_feedback", 0))
+    except Exception as fb_exc:
+        print(f"run_gold_elt feedback_sync_skip error={type(fb_exc).__name__}", flush=True)
     elapsed_ms = int((time.time() - started) * 1000)
     print(
-        f"run_gold_elt success exported_stops={exported_stops} elapsed_ms={elapsed_ms}",
+        f"run_gold_elt success exported_stops={exported_stops} "
+        f"feedback_synced={feedback_synced} elapsed_ms={elapsed_ms}",
         flush=True,
     )
-    return {"status": "ok", "exported_stops": exported_stops, "elapsed_ms": elapsed_ms}
+    return {
+        "status": "ok",
+        "exported_stops": exported_stops,
+        "feedback_synced": feedback_synced,
+        "elapsed_ms": elapsed_ms,
+    }

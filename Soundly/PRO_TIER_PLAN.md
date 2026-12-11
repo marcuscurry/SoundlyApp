@@ -13,7 +13,8 @@ This document defines the product boundary, StoreKit 2 architecture, UI gating r
 | **Cloud Sync, Account & Custom Avatar** | **Included** (Firestore sync + profile photo) | **Included** + Pro membership badge |
 | **Saved Routes** | **Up to 2 routes** + **Custom Labels** | **Unlimited routes** + **Custom Icons & Emojis** |
 | **Home Screen Widgets** | None (shows Pro unlock state; zero network calls) | **Small & Medium Dual-Direction Widgets** |
-| **Live Activities & Dynamic Island** | None (bell button opens Pro paywall) | **Included** + custom dismiss delay |
+| **Watch a Train (departure notification)** | **Included** (Home swipe + Saved Routes chips) | Included |
+| **Live Activities & Dynamic Island** | **Included** | Included |
 | **Auto-Refresh Interval** | Manual pull-to-refresh, `Off`, `30s`, `60s` | **`5s` & `10s` Turbo Refresh** |
 | **Station Selection** | All bundled `1 Line` & `2 Line` stations | **Manual OneBusAway Stop IDs** (`Advanced Stop ID`) |
 | **Appearance** | `System` default | **`Light` & `Dark` theme overrides** |
@@ -44,7 +45,7 @@ If a Soundly Pro subscriber cancels or lets their subscription expire after conf
 - **Custom Route Icons / Emojis:** Stored `symbol` values remain intact in JSON, while `SavedRouteCard` renders the default train icon (`tram.fill`) whenever `!isPro`.
 - **Auto-Refresh Interval (`5s` / `10s`):** Runtime polling clamps `5s` and `10s` to `30s` while on Free without overwriting the stored preference unnecessarily.
 - **Appearance (`Light` / `Dark`):** Runtime `preferredColorScheme` resolves to `System` (`nil`) while on Free.
-- **Live Activities:** Any running `TransitActivityAttributes` Live Activity is ended gracefully if Pro entitlement is revoked.
+- **Live Activities:** Free for everyone, so nothing is ended when Pro entitlement is revoked.
 - **Home Screen Widgets:** `TransitWidget` checks `SharedStore` before calling `TransitAPI`—when `!isPro`, it skips network calls completely and displays a clean Pro unlock card that deep-links to `soundly://pro`.
 
 ---
@@ -80,7 +81,7 @@ If a Soundly Pro subscriber cancels or lets their subscription expire after conf
 - `App/ContentView.swift`
   - Apply `effectiveAppTheme`, present paywall from deep links, and restrict background `loadSavedRouteEstimates` polling to active routes (max 2 when Free).
 - `App/HomeTabView.swift`
-  - Gate the row bell button (`LiveActivityManager`) behind `isPro` (presenting `SoundlyProPaywallView(trigger: .liveActivity)` when Free).
+  - Allow watching a train (departure notification + Live Activity) on Free; no paywall on the bell/swipe action.
   - Use `effectiveAutoRefreshInterval` in the live arrival refresh loop.
 - `TransitWidget/TransitWidget.swift`
   - Add `.lockedPro` state in `Provider.getTimeline` before any `TransitAPI` call when `!isPro`, rendering Small and Medium Pro unlock views with `.widgetURL(URL(string: "soundly://pro"))`.
@@ -89,7 +90,7 @@ If a Soundly Pro subscriber cancels or lets their subscription expire after conf
   - Gate adding a 3rd+ route (`trigger: .savedRoutesLimit`), gate non-default icons & custom emojis in `SavedRouteEditorView` (`trigger: .customRouteIcons`), render locked 3+ routes on downgrade, and show `"X of 2 free routes"` status copy.
 - `App/SettingsTabView.swift`
   - Add top **Soundly Pro** status/upgrade card.
-  - Gate `Light`/`Dark` appearance, `5s`/`10s` refresh intervals, and `Live Activity Dismiss` picker when Free.
+  - Gate `Light`/`Dark` appearance and `5s`/`10s` refresh intervals when Free.
   - Add `#if DEBUG` Developer Tier Override section (`StoreKit` / `Force Free` / `Force Pro`).
 - `App/StationPickerView.swift`
   - Gate the `Advanced Stop ID` manual entry section behind Pro (`trigger: .manualStopID`), keeping all `1 Line` and `2 Line` stations and search free.
@@ -116,7 +117,7 @@ VIP and discounted access use **100% native Apple StoreKit 2 redemptions** (no c
 - [x] Implement `SubscriptionManager.swift` with StoreKit 2 + `SoundlyPro.storekit` scheme config
 - [x] Build `SoundlyProPaywallView.swift` and `soundly://pro` deep-link handling
 - [x] Gate `TransitWidget` with zero-network `.lockedPro` state when Free
-- [x] Gate Live Activities & Dynamic Island on `HomeTabView` and `SettingsTabView`
+- [x] Watching trains and Live Activities & Dynamic Island are free (no gate on `HomeTabView` / `SettingsTabView`; the `.liveActivity` paywall trigger is currently unused)
 - [x] Enforce 2-route Free cap + Pro custom icons/emojis on `SavedRoutesTabView` & `ContentView`
 - [x] Gate `5s`/`10s` Turbo Refresh, `Light`/`Dark` Appearance, and `Advanced Stop ID`
 - [x] Add Pro membership badge in `AccountView` (keeping Cloud Sync & Profile free) and `#if DEBUG` tier switcher in `SettingsTabView`

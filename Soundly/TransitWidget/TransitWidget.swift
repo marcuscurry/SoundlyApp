@@ -9,16 +9,76 @@ import WidgetKit
 import SwiftUI
 import ActivityKit
 
-private let visibleWidgetArrivalLimit = 3
-private let widgetLoadedRefreshInterval: TimeInterval = 5 * 60
-private let widgetErrorRefreshInterval: TimeInterval = 2 * 60
-private let widgetNeedsSelectionRefreshInterval: TimeInterval = 15 * 60
-private let widgetLockedProRefreshInterval: TimeInterval = 60 * 60
+let visibleWidgetArrivalLimit = 3
+let widgetLoadedRefreshInterval: TimeInterval = 5 * 60
+let widgetErrorRefreshInterval: TimeInterval = 2 * 60
+let widgetNeedsSelectionRefreshInterval: TimeInterval = 15 * 60
+let widgetLockedProRefreshInterval: TimeInterval = 60 * 60
+/// Hard ceiling on network work inside a single timeline request. WidgetKit terminates extensions that take too
+/// long, leaving the widget blank (redacted placeholder) until the next reload, which in practice was "until the
+/// app is opened" because the app calls `reloadAllTransitWidgets()` on launch.
+let widgetNetworkDeadline: TimeInterval = 9
+/// When live fetches fail or time out, cached arrivals up to this age are shown (past trains are filtered out).
+let widgetStaleCacheFallbackMaxAge: TimeInterval = 20 * 60
+
+/// Widget-tuned URL session: short timeouts and no waiting for connectivity so a slow / cold-starting proxy
+/// can never stall a timeline past WidgetKit's budget (the shared session defaults to a 60s request timeout).
+let widgetURLSession: URLSession = {
+    let config = URLSessionConfiguration.default
+    config.timeoutIntervalForRequest = 6
+    config.timeoutIntervalForResource = 8
+    config.waitsForConnectivity = false
+    config.requestCachePolicy = .reloadIgnoringLocalCacheData
+    return URLSession(configuration: config)
+}()
+
+/// Transit client for widget timeline providers (short timeouts, at most 2 attempts per stop).
+func makeWidgetTransitAPI() -> TransitAPI {
+    TransitAPI(session: widgetURLSession, maxAttempts: 2)
+}
+
+/// Fetches arrivals for every stop concurrently and returns whatever finished before `deadline` seconds elapse.
+/// Stops still in flight at the deadline are cancelled and simply absent from the result.
+func fetchWidgetArrivalsByStop(
+    api: TransitAPI,
+    stopIDs: [String],
+    method: TransitMethod,
+    deadline: TimeInterval = widgetNetworkDeadline
+) async -> [String: Result<[Arrival], Error>] {
+    guard !stopIDs.isEmpty else { return [:] }
+    return await withTaskGroup(of: (String, Result<[Arrival], Error>)?.self) { group in
+        for stopID in stopIDs {
+            group.addTask {
+                do {
+                    let arrivals = try await api.fetchArrivals(stopID: stopID, method: method)
+                    return (stopID, .success(arrivals))
+                } catch {
+                    return (stopID, .failure(error))
+                }
+            }
+        }
+        // Deadline sentinel: returns `nil` once the budget elapses.
+        group.addTask {
+            try? await Task.sleep(nanoseconds: UInt64(deadline * 1_000_000_000))
+            return nil
+        }
+
+        var output: [String: Result<[Arrival], Error>] = [:]
+        for await item in group {
+            guard let item else { break } // deadline reached
+            output[item.0] = item.1
+            if output.count == stopIDs.count { break }
+        }
+        group.cancelAll()
+        return output
+    }
+}
 
 @main
 struct TransitWidgetBundle: WidgetBundle {
     var body: some Widget {
         TransitWidget()
+        MultiStationTransitWidget()
         TransitLiveActivityWidget()
     }
 }
@@ -38,7 +98,7 @@ struct TransitWidget: Widget {
 }
 
 struct Provider: TimelineProvider {
-    private let api = TransitAPI()
+    private let api = makeWidgetTransitAPI()
 
     func placeholder(in context: Context) -> TransitWidgetEntry {
         TransitWidgetEntry.placeholder
@@ -136,6 +196,27 @@ struct Provider: TimelineProvider {
                 )
                 completion(Provider.timeline(from: entry, refreshInterval: showClosed ? widgetNeedsSelectionRefreshInterval : widgetLoadedRefreshInterval))
             } catch {
+                if let staleCache = SharedStore.loadStationArrivalsCache(
+                    forStopIDs: stopIDs,
+                    maxAge: widgetStaleCacheFallbackMaxAge
+                ) {
+                    let arrivals = TransitAPI.sanitizedArrivals(staleCache.arrivals, method: method)
+                    if !arrivals.isEmpty {
+                        let entry = TransitWidgetEntry(
+                            date: .now,
+                            fetchedAt: staleCache.timestamp,
+                            state: .loaded,
+                            stopName: stopName,
+                            arrivals: Provider.visibleArrivalsByDirection(from: arrivals),
+                            selectedMethod: method,
+                            trainStyle: trainStyle,
+                            message: nil
+                        )
+                        completion(Provider.timeline(from: entry, refreshInterval: widgetErrorRefreshInterval))
+                        return
+                    }
+                }
+
                 let entry = TransitWidgetEntry(
                     date: .now,
                     fetchedAt: .now,
@@ -206,20 +287,28 @@ struct Provider: TimelineProvider {
     }
 
     private func fetchArrivals(stopIDs: [String], method: TransitMethod) async throws -> [Arrival] {
-        try await withThrowingTaskGroup(of: [Arrival].self) { group in
-            for stopID in stopIDs {
-                group.addTask {
-                    try await api.fetchArrivals(stopID: stopID, method: method)
-                }
-            }
+        let results = await fetchWidgetArrivalsByStop(api: api, stopIDs: stopIDs, method: method)
+        var arrivals: [Arrival] = []
+        var firstError: Error?
+        var hasAnySuccess = false
 
-            var arrivals: [Arrival] = []
-            for try await stopArrivals in group {
+        for stopID in stopIDs {
+            switch results[stopID] {
+            case .success(let stopArrivals):
+                hasAnySuccess = true
                 arrivals.append(contentsOf: stopArrivals)
+            case .failure(let error):
+                firstError = firstError ?? error
+            case .none:
+                break
             }
-
-            return arrivals.sorted { $0.effectiveArrivalDate < $1.effectiveArrivalDate }
         }
+
+        guard hasAnySuccess else {
+            throw firstError ?? TransitAPI.TransitAPIError.serviceUnavailable
+        }
+
+        return arrivals.sorted { $0.effectiveArrivalDate < $1.effectiveArrivalDate }
     }
 }
 
@@ -316,7 +405,7 @@ enum WidgetState {
     case lockedPro
 }
 
-private enum WidgetProximityTier: Equatable {
+enum WidgetProximityTier: Equatable {
     case atPlatform   // 0m ("Now") — berthed inside platform with open-door bridges
     case arrivingSoon // 1...5m — solid LRV + headlight cone + lit approach rail
     case furtherAway  // 6m+ — compact hollow wireframe ghost car on dashed outer rail
@@ -902,12 +991,13 @@ private struct SmallMeridianDirectionRow: View {
     }
 }
 
-private struct MediumMeridianDirectionDeck: View {
+struct MediumMeridianDirectionDeck: View {
     let badgeTitle: String
     let arrivals: [Arrival]
     let fallbackDestination: String
     let entryDate: Date
     let alignment: HorizontalAlignment
+    var isCompactMedium: Bool = false
 
     private var leadTier: WidgetProximityTier? {
         guard let first = arrivals.first else { return nil }
@@ -935,7 +1025,8 @@ private struct MediumMeridianDirectionDeck: View {
                 ThreeTierArrivalTimesRow(
                     arrivals: arrivals,
                     entryDate: entryDate,
-                    isSmall: false
+                    isSmall: false,
+                    isCompactMedium: isCompactMedium
                 )
             }
 
@@ -964,12 +1055,17 @@ private struct MediumMeridianDirectionDeck: View {
     }
 }
 
-private struct ThreeTierArrivalTimesRow: View {
+struct ThreeTierArrivalTimesRow: View {
     let arrivals: [Arrival]
     let entryDate: Date
     let isSmall: Bool
+    var isCompactMedium: Bool = false
 
     var body: some View {
+        let leadNowFontSize: CGFloat = isSmall ? 13 : (isCompactMedium ? 16 : 17.5)
+        let leadFontSize: CGFloat = isSmall ? 16.5 : (isCompactMedium ? 22 : 24.5)
+        let followUpFontSize: CGFloat = isSmall ? 11 : (isCompactMedium ? 12.5 : 13)
+
         HStack(alignment: .firstTextBaseline, spacing: isSmall ? 4.5 : 5.5) {
             ForEach(Array(arrivals.prefix(visibleWidgetArrivalLimit).enumerated()), id: \.offset) { index, arrival in
                 let minutes = WidgetArrivalFormatting.minutesUntil(arrival, relativeTo: entryDate)
@@ -980,10 +1076,10 @@ private struct ThreeTierArrivalTimesRow: View {
                 if index == 0 && tier == .atPlatform {
                     // Tier 1: Solid high-contrast boarding pill [Now]
                     Text("Now")
-                        .font(.system(size: isSmall ? 13 : 17.5, weight: .black, design: .rounded))
+                        .font(.system(size: leadNowFontSize, weight: .black, design: .rounded))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, isSmall ? 6 : 8)
-                        .padding(.vertical, isSmall ? 2 : 3)
+                        .padding(.horizontal, isSmall ? 6 : (isCompactMedium ? 7 : 8))
+                        .padding(.vertical, isSmall ? 2 : (isCompactMedium ? 2.5 : 3))
                         .background(color, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                         .contentTransition(.numericText())
                         .animation(.smooth(duration: 0.25), value: timeText)
@@ -992,7 +1088,7 @@ private struct ThreeTierArrivalTimesRow: View {
                     // Lead train: Tier 2 (Soon) is ultra-heavy full saturation; Tier 3 (Far) is calmer
                     Text(timeText)
                         .font(.system(
-                            size: isSmall ? 16.5 : 24.5,
+                            size: leadFontSize,
                             weight: tier == .arrivingSoon ? .black : .bold,
                             design: .rounded
                         ))
@@ -1004,7 +1100,7 @@ private struct ThreeTierArrivalTimesRow: View {
                 } else {
                     // Follow-up trains: Soon stays crisp; Far (6m+) steps down to calm 0.65 opacity
                     Text(timeText)
-                        .font(.system(size: isSmall ? 11 : 13, weight: .bold, design: .rounded))
+                        .font(.system(size: followUpFontSize, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(color.opacity(tier == .arrivingSoon ? 0.95 : 0.65))
                         .contentTransition(.numericText())
@@ -1017,7 +1113,7 @@ private struct ThreeTierArrivalTimesRow: View {
     }
 }
 
-private struct WidgetLineLegendItem: View {
+struct WidgetLineLegendItem: View {
     let number: String
     let label: String
     let color: Color
@@ -1039,7 +1135,7 @@ private struct WidgetLineLegendItem: View {
     }
 }
 
-private struct PlatformLayoutGlyphView: View {
+struct PlatformLayoutGlyphView: View {
     let layout: StationPlatformLayout
     let color: Color
 
@@ -1089,7 +1185,7 @@ private struct PlatformLayoutGlyphView: View {
 
 // MARK: - Option 1: Station-Accurate 3-Tier Open-Door LRV + Ghost Cars Meridian
 
-private struct StationAccurateMeridianView: View {
+struct StationAccurateMeridianView: View {
     enum StyleMode {
         case live
         case mutedPreview
@@ -1105,6 +1201,7 @@ private struct StationAccurateMeridianView: View {
     let entryDate: Date
     let isSmall: Bool
     let styleMode: StyleMode
+    var isCompactMedium: Bool = false
 
     private struct PlottedTrain: Identifiable {
         let id: String
@@ -1119,10 +1216,10 @@ private struct StationAccurateMeridianView: View {
             let w = geo.size.width
             let h = geo.size.height
             let midY = h / 2
-            let platH: CGFloat = isSmall ? 34 : 30
+            let platH: CGFloat = isSmall ? 34 : (isCompactMedium ? 26 : 30)
             let platTop = midY - platH / 2
             let platBot = midY + platH / 2
-            let nearZoneHalf = (platH / 2) + (isSmall ? 29 : 22)
+            let nearZoneHalf = (platH / 2) + (isSmall ? 29 : (isCompactMedium ? 18 : 22))
             let topSplitY = midY - nearZoneHalf
             let botSplitY = midY + nearZoneHalf
 
@@ -1727,15 +1824,16 @@ private struct StationAccurateMeridianView: View {
         case .atPlatform:
             return midY
         case .arrivingSoon:
-            let nearMin = (platformHeight / 2) + (isSmall ? 11 : 9)
-            let nearMax = (platformHeight / 2) + (isSmall ? 24 : 18)
+            let nearMin = (platformHeight / 2) + (isSmall ? 11 : (isCompactMedium ? 8 : 9))
+            let nearMax = (platformHeight / 2) + (isSmall ? 24 : (isCompactMedium ? 15 : 18))
             let t = CGFloat(min(5, max(1, minutes)) - 1) / 4.0
             return midY + dir * (nearMin + t * (nearMax - nearMin))
         case .furtherAway:
-            let farMin = (platformHeight / 2) + (isSmall ? 35 : 26)
+            let farMin = (platformHeight / 2) + (isSmall ? 35 : (isCompactMedium ? 20 : 26))
             let farMax = (height / 2) - (isSmall ? 10 : 8)
             let t = CGFloat(min(18, max(6, minutes)) - 6) / 12.0
-            return midY + dir * (farMin + t * max(4, farMax - farMin))
+            let spanFloor: CGFloat = isCompactMedium ? 2 : 4
+            return midY + dir * (farMin + t * max(spanFloor, farMax - farMin))
         }
     }
 
@@ -1976,7 +2074,7 @@ private struct StationAccurateMeridianView: View {
     }
 }
 
-private enum WidgetArrivalFormatting {
+enum WidgetArrivalFormatting {
     static func minutesUntil(_ arrival: Arrival, relativeTo entryDate: Date) -> Int {
         arrival.minutesUntilArrival(now: entryDate)
     }
@@ -2017,7 +2115,7 @@ private enum WidgetArrivalFormatting {
     }
 }
 
-private extension Color {
+extension Color {
     static var soundlyRailTeal: Color {
         Color(UIColor { traitCollection in
             if traitCollection.userInterfaceStyle == .dark {
@@ -2061,7 +2159,7 @@ private extension Color {
     }
 }
 
-private extension TransitMethod {
+extension TransitMethod {
     var lineColor: Color {
         switch self {
         case .line1:
@@ -2086,7 +2184,7 @@ private extension TransitMethod {
     }
 }
 
-private struct WidgetNightSkyBackground: View {
+struct WidgetNightSkyBackground: View {
     var body: some View {
         ZStack {
             LinearGradient(

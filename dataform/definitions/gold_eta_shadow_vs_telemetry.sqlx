@@ -1,0 +1,55 @@
+config {
+  type: "table",
+  schema: "soundly_transit_usw1",
+  name: "gold_eta_shadow_vs_telemetry",
+  bigquery: {
+    clusterBy: ["model_version", "route_id", "horizon_minutes_bucket"]
+  },
+  description: "Live shadow-mode scorecard comparing logged GBDT empirical ETAs against realized Silver station arrivals across horizons.",
+  tags: ["daily", "gold", "ml"]
+}
+
+WITH joined AS (
+  SELECT
+    s.model_version,
+    s.route_id,
+    CASE
+      WHEN TIMESTAMP_DIFF(a.predicted_arrival, s.observed_at, MINUTE) BETWEEN 1 AND 3 THEN 2
+      WHEN TIMESTAMP_DIFF(a.predicted_arrival, s.observed_at, MINUTE) BETWEEN 4 AND 7 THEN 5
+      WHEN TIMESTAMP_DIFF(a.predicted_arrival, s.observed_at, MINUTE) BETWEEN 8 AND 12 THEN 10
+      WHEN TIMESTAMP_DIFF(a.predicted_arrival, s.observed_at, MINUTE) BETWEEN 13 AND 18 THEN 15
+      WHEN TIMESTAMP_DIFF(a.predicted_arrival, s.observed_at, MINUTE) BETWEEN 19 AND 25 THEN 20
+      ELSE NULL
+    END AS horizon_minutes_bucket,
+    TIMESTAMP_DIFF(a.predicted_arrival, s.oba_predicted_arrival, SECOND) AS oba_lag_sec,
+    TIMESTAMP_DIFF(a.predicted_arrival, s.empirical_predicted_arrival, SECOND) AS empirical_lag_sec
+  FROM ${ref("silver_eta_shadow_predictions")} s
+  INNER JOIN ${ref("silver_stop_arrivals")} a
+    ON a.service_date = s.service_date
+   AND a.trip_id = s.trip_id
+   AND a.stop_id = s.stop_id
+  WHERE s.service_date >= DATE_SUB(CURRENT_DATE('America/Los_Angeles'), INTERVAL 30 DAY)
+    AND a.predicted_arrival IS NOT NULL
+    AND s.observed_at <= a.observed_at
+)
+SELECT
+  CURRENT_TIMESTAMP() AS computed_at,
+  model_version,
+  route_id,
+  horizon_minutes_bucket,
+  COUNT(*) AS sample_predictions_30d,
+  AVG(ABS(oba_lag_sec)) AS oba_mae_seconds_30d,
+  AVG(ABS(empirical_lag_sec)) AS empirical_mae_seconds_30d,
+  SAFE_DIVIDE(
+    AVG(ABS(oba_lag_sec)) - AVG(ABS(empirical_lag_sec)),
+    NULLIF(AVG(ABS(oba_lag_sec)), 0)
+  ) * 100.0 AS mae_improvement_pct_30d,
+  CAST(APPROX_QUANTILES(ABS(oba_lag_sec), 100)[OFFSET(90)] AS FLOAT64) AS oba_p90_abs_error_seconds_30d,
+  CAST(APPROX_QUANTILES(ABS(empirical_lag_sec), 100)[OFFSET(90)] AS FLOAT64) AS empirical_p90_abs_error_seconds_30d,
+  AVG(IF(ABS(oba_lag_sec) <= 60, 1.0, 0.0)) AS oba_within_60s_rate_30d,
+  AVG(IF(ABS(empirical_lag_sec) <= 60, 1.0, 0.0)) AS empirical_within_60s_rate_30d,
+  AVG(IF(oba_lag_sec > 45, 1.0, 0.0)) AS oba_optimistic_early_rate_30d,
+  AVG(IF(empirical_lag_sec > 45, 1.0, 0.0)) AS empirical_optimistic_early_rate_30d
+FROM joined
+WHERE horizon_minutes_bucket IS NOT NULL
+GROUP BY model_version, route_id, horizon_minutes_bucket

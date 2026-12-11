@@ -17,6 +17,7 @@ struct SoundlyApp: App {
 
     init() {
         FirebaseApp.configure()
+        CommuteAlertService.registerBackgroundTask()
         _authManager = State(initialValue: AuthManager())
         _profileSync = State(initialValue: UserProfileSyncService())
         _subscriptionManager = State(initialValue: SubscriptionManager())
@@ -33,6 +34,12 @@ struct SoundlyApp: App {
                         subscriptionManager.presentPaywall(trigger: .widgetDeepLink)
                         return
                     }
+                    if let stationID = ProDeepLink.stationID(from: url),
+                       let station = TransitStation.stationPair(id: stationID) {
+                        SharedStore.activateDeepLinkedStation(station)
+                        SharedStore.reloadAllTransitWidgets()
+                        return
+                    }
                     _ = authManager.handleOpenURL(url)
                 }
                 .task {
@@ -43,6 +50,10 @@ struct SoundlyApp: App {
                     if newPhase == .active {
                         LiveActivityManager.shared.cleanUpLingeringActivities()
                         TripWatchStore.shared.expireIfPastArrival()
+                        Task {
+                            await CommuteAlertService.rescheduleAll()
+                            await CommuteAlertService.runDelayCheck()
+                        }
                         Task {
                             await subscriptionManager.refreshEntitlements()
                             if let activeUser = authManager.currentUser {

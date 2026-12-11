@@ -40,6 +40,17 @@
                ReferencedContainer = "container:Soundly.xcodeproj">
             </BuildableReference>
          </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "5F747FF72F6BBB1600C7BF34"
+               BuildableName = "SoundlyUITests.xctest"
+               BlueprintName = "SoundlyUITests"
+               ReferencedContainer = "container:Soundly.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
    </TestAction>
    <LaunchAction

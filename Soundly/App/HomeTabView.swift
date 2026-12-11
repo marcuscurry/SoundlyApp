@@ -114,7 +114,9 @@ struct HomeTabView: View {
                 .onGeometryChange(for: CGFloat.self) { proxy in
                     proxy.frame(in: .global).minY
                 } action: { topY in
-                    homeContentGlobalTopY = topY
+                    if homeContentGlobalTopY != topY {
+                        homeContentGlobalTopY = topY
+                    }
                 }
             }
             .simultaneousGesture(
@@ -643,16 +645,19 @@ struct HomeTabView: View {
                         alerts: activeAlerts,
                         isExpanded: $isAlertsExpanded,
                         onFrameChange: { frame in
-                            alertCardGlobalFrame = frame
-                            if isAlertsExpanded {
-                                isAlertHeaderScrolledOffscreen = frame.minY < (homeContentGlobalTopY + 6)
-                            } else {
-                                isAlertHeaderScrolledOffscreen = false
+                            // Fires on every scroll / animation frame. Only write @State when the value
+                            // actually changes so the whole Home list isn't invalidated ~60-120x per second.
+                            if alertCardGlobalFrame != frame {
+                                alertCardGlobalFrame = frame
+                            }
+                            let offscreen = isAlertsExpanded && frame.minY < (homeContentGlobalTopY + 6)
+                            if isAlertHeaderScrolledOffscreen != offscreen {
+                                isAlertHeaderScrolledOffscreen = offscreen
                             }
                         },
                         onCardDisappear: {
                             alertCardGlobalFrame = .zero
-                            if isAlertsExpanded {
+                            if isAlertsExpanded, !isAlertHeaderScrolledOffscreen {
                                 isAlertHeaderScrolledOffscreen = true
                             }
                         }
@@ -829,7 +834,7 @@ struct HomeTabView: View {
 
     private var activeHomeGuideTip: SoundlyGuideTip? {
         let hasActiveHomeWatch: Bool = {
-            guard subscriptionManager.isPro, let active = watchStore.activeWatch else { return false }
+            guard let active = watchStore.activeWatch else { return false }
             if case .home = active.source {
                 return true
             }
@@ -891,7 +896,6 @@ struct HomeTabView: View {
                     message: "Your live train countdown stays visible on the Lock Screen and Dynamic Island until arrival.",
                     systemImage: "bell.badge.fill",
                     tint: Color(red: 0.14, green: 0.62, blue: 0.42),
-                    badgeText: "PRO",
                     pointerEdge: .none,
                     onDismiss: {
                         withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
@@ -912,9 +916,7 @@ struct HomeTabView: View {
             } else if activeHomeGuideTip == .homeSwipeToWatch {
                 SoundlyGuideBubble(
                     title: "Swipe Left to Watch a Train",
-                    message: subscriptionManager.isPro
-                        ? "Swipe left on any arrival row for a departure alert, live Dynamic Island countdown, and a 1-tap arrival accuracy check."
-                        : "Swipe left on any arrival row to set a departure alert, preview Lock Screen tracking, and rate arrival accuracy when your train arrives.",
+                    message: "Swipe left on any arrival row for a departure alert, live Dynamic Island countdown, and a 1-tap arrival accuracy check.",
                     systemImage: "bell.and.waves.left.and.right.fill",
                     stepIndex: 3,
                     totalSteps: SoundlyGuideTip.totalGuidedSteps,
@@ -992,8 +994,7 @@ struct HomeTabView: View {
             ForEach(Array(visibleArrivals.enumerated()), id: \.element.id) { rowIndex, keyed in
                 let arrival = keyed.arrival
                 let isFirstRowOfBoard = isFirstNonEmptySection && rowIndex == 0
-                let isWatching = subscriptionManager.isPro &&
-                    watchStore.isWatchingHomeArrival(arrival, stationName: selectedStationDisplayName)
+                let isWatching = watchStore.isWatchingHomeArrival(arrival, stationName: selectedStationDisplayName)
                 ArrivalManifestRow(
                     arrival: arrival,
                     isWatching: isWatching,
@@ -1003,8 +1004,8 @@ struct HomeTabView: View {
                 .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
                 .listRowBackground(Color.clear)
                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                    let actionTitle = isWatching ? "Stop" : (subscriptionManager.isPro ? "Watch" : "Watch (Pro)")
-                    let actionIcon = isWatching ? "bell.slash.fill" : (subscriptionManager.isPro ? "bell.badge.fill" : "lock.fill")
+                    let actionTitle = isWatching ? "Stop" : "Watch"
+                    let actionIcon = isWatching ? "bell.slash.fill" : "bell.badge.fill"
                     Button {
                         scheduleWatchToggleAfterSwipeDismiss(for: arrival, currentlyWatching: isWatching)
                     } label: {
@@ -1041,16 +1042,6 @@ struct HomeTabView: View {
     /// Waits for UIKit's `UISwipeActionController` to finish collapsing the trailing swipe drawer (~220ms)
     /// before mutating `@Observable` watch state and rebinding `.swipeActions`, preventing mid-swipe cell jumps.
     private func scheduleWatchToggleAfterSwipeDismiss(for arrival: Arrival, currentlyWatching: Bool) {
-        if subscriptionManager.isPro {
-            if currentlyWatching {
-                HapticFeedback.playImpact(style: .light)
-            } else {
-                HapticFeedback.playNotification(type: .success)
-            }
-        } else {
-            HapticFeedback.playImpact(style: .light)
-        }
-
         pendingWatchToggleTask?.cancel()
         let stationName = selectedStationDisplayName
         let isPro = subscriptionManager.isPro
@@ -1062,11 +1053,6 @@ struct HomeTabView: View {
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                     tipStore.dismiss(.homeSwipeToWatch)
                 }
-            }
-
-            guard isPro else {
-                subscriptionManager.presentPaywall(trigger: .liveActivity)
-                return
             }
 
             withAnimation(.easeInOut(duration: 0.18)) {

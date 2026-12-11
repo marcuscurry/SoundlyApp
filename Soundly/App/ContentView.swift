@@ -336,6 +336,12 @@ struct ContentView: View {
             }
             watchStore.evaluateArrivalPromptIfArrived()
         }
+        .onOpenURL { url in
+            if let stationID = ProDeepLink.stationID(from: url),
+               TransitStation.stationPair(id: stationID) != nil {
+                selectedTab = .transit
+            }
+        }
         .task(id: watchedTrainPostBoardingTimerKey) {
             guard scenePhase == .active,
                   let watch = watchStore.activeWatch,
@@ -968,9 +974,7 @@ struct ContentView: View {
             return
         }
         lastWidgetReloadAt = now
-        #if canImport(WidgetKit)
-        WidgetCenter.shared.reloadTimelines(ofKind: "TransitWidget")
-        #endif
+        SharedStore.reloadAllTransitWidgets()
     }
 
     private func setSelectedTransitMethod(_ rawValue: String) {
