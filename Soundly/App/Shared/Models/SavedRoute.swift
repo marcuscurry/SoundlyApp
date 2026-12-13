@@ -4,7 +4,7 @@ import Foundation
 // `Identifiable` lets SwiftUI use SavedRoute in ForEach lists.
 // `Codable` lets us encode/decode routes as JSON for storage.
 // `Hashable` lets routes be compared and used in sets/dictionaries if needed.
-struct SavedRoute: Identifiable, Codable, Hashable {
+nonisolated struct SavedRoute: Identifiable, Codable, Hashable, Sendable {
     // Route names should stay compact enough to read in a list row.
     static let maximumNameLength = 40
 
@@ -75,6 +75,7 @@ struct SavedRoute: Identifiable, Codable, Hashable {
     }
 
     /// Converts stored route choices into the concrete stop and direction needed for live arrivals.
+    @MainActor
     var plan: SavedRoutePlan? {
         SavedRoutePlan(route: self)
     }
@@ -140,9 +141,9 @@ struct SavedRoute: Identifiable, Codable, Hashable {
 // A route symbol can be either:
 // 1. an SF Symbol name, rendered with Image(systemName:), or
 // 2. an emoji string, rendered with Text.
-struct SavedRouteSymbol: Identifiable, Codable, Hashable {
+nonisolated struct SavedRouteSymbol: Identifiable, Codable, Hashable, Sendable {
     // Nested enum keeps the allowed symbol types small and explicit.
-    enum Kind: String, Codable {
+    nonisolated enum Kind: String, Codable, Sendable {
         case systemImage
         case emoji
     }

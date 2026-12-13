@@ -1,6 +1,6 @@
 import Foundation
 
-enum TransitMethod: String, CaseIterable, Identifiable, Codable, Hashable {
+nonisolated enum TransitMethod: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
     case allRail = "All Rail"
     case line1 = "1 Line"
     case line2 = "2 Line"
@@ -100,7 +100,7 @@ enum TransitMethod: String, CaseIterable, Identifiable, Codable, Hashable {
 }
 
 private extension String {
-    var normalizedRouteName: String {
+    nonisolated var normalizedRouteName: String {
         trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

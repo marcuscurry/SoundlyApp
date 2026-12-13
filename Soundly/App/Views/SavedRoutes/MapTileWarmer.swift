@@ -98,11 +98,11 @@ struct MapTileWarmer: UIViewRepresentable {
             }
         }
 
-        private final class ResumeOnce: @unchecked Sendable {
+        nonisolated private final class ResumeOnce: @unchecked Sendable {
             private let lock = NSLock()
             private var continuation: CheckedContinuation<Bool, Never>?
-            init(_ c: CheckedContinuation<Bool, Never>) { continuation = c }
-            func resume(_ value: Bool) {
+            nonisolated init(_ c: CheckedContinuation<Bool, Never>) { continuation = c }
+            nonisolated func resume(_ value: Bool) {
                 lock.lock(); defer { lock.unlock() }
                 continuation?.resume(returning: value)
                 continuation = nil
