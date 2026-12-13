@@ -9,6 +9,7 @@ import XCTest
 @testable import Soundly
 import CoreLocation
 import ImageIO
+import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
@@ -4136,6 +4137,195 @@ final class SoundlyTests: XCTestCase {
                 in: defaults
             )
         )
+    }
+
+    func testTransitAPIBypassCacheSetsReloadIgnoringLocalCacheDataPolicy() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        var observedCachePolicies: [URLRequest.CachePolicy] = []
+
+        MockURLProtocol.requestHandler = { request in
+            observedCachePolicies.append(request.cachePolicy)
+            let response = HTTPURLResponse(
+                url: request.url ?? URL(string: "https://example.com/get_arrivals")!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: nil
+            )!
+            let data = #"{"data":{"entry":{"arrivalsAndDepartures":[]}}}"#.data(using: .utf8)!
+            return (response, data)
+        }
+        defer { MockURLProtocol.requestHandler = nil }
+
+        let api = TransitAPI(
+            session: session,
+            configuration: TransitAPI.Configuration(
+                proxyBaseURL: "https://example.com/get_arrivals",
+                directAPIKey: nil
+            )
+        )
+
+        _ = try await api.fetchArrivalsAndAlerts(stopID: "40_990003", method: .allRail)
+        _ = try await api.fetchArrivalsAndAlerts(stopID: "40_990003", method: .allRail, bypassCache: true)
+        _ = try await api.fetchArrivals(stopID: "40_990003", method: .allRail, bypassCache: true)
+
+        XCTAssertEqual(
+            observedCachePolicies,
+            [.useProtocolCachePolicy, .reloadIgnoringLocalCacheData, .reloadIgnoringLocalCacheData]
+        )
+    }
+
+    func testHomeTabLandingPagePullToRefreshTriggersCallback() async throws {
+        var pullRefreshCount = 0
+        let refreshed = expectation(description: "Landing page pull-to-refresh triggered")
+
+        let view = HomeTabView(
+            selectedArrivalStopIDs: [],
+            selectedStationPair: nil,
+            selectedStationDisplayName: "",
+            selectedStopID: "",
+            selectedTransitMethodRawValue: .constant(TransitMethod.line1.rawValue),
+            selectedMethod: .line1,
+            arrivals: [],
+            activeAlerts: [],
+            groupedArrivalSections: [],
+            isLoading: false,
+            errorMessage: nil,
+            isShowingStaleArrivals: false,
+            lastUpdatedAt: nil,
+            nearbyLinePreview: nil,
+            nearbyLinePreviewMessage: nil,
+            quickStartStations: Array(TransitStation.hubStationPairs.prefix(3)),
+            isShowingNearestQuickStart: false,
+            reloadKey: "",
+            nearbyLineReloadKey: "test-landing",
+            onLoadArrivals: { _ in },
+            onPullToRefresh: {
+                pullRefreshCount += 1
+                refreshed.fulfill()
+            },
+            onRequestLocationAuthorization: {},
+            onLoadNearbyLinePreview: {},
+            onAdvanceDemoPreview: { _ in },
+            onSelectStation: { _ in }
+        )
+        .environment(AuthManager())
+        .environment(UserProfileSyncService())
+        .environment(SubscriptionManager(startStoreKitListeners: false))
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        let host = UIHostingController(rootView: view)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        let scrollView = try await waitForRefreshableScrollView(in: window)
+        XCTAssertTrue(scrollView.alwaysBounceVertical, "Landing page ScrollView should always bounce vertically for pull-to-refresh")
+        let refreshControl = try XCTUnwrap(scrollView.refreshControl)
+
+        refreshControl.beginRefreshing()
+        refreshControl.sendActions(for: .valueChanged)
+
+        await fulfillment(of: [refreshed], timeout: 3.0)
+        XCTAssertEqual(pullRefreshCount, 1)
+    }
+
+    func testHomeTabArrivalsListPullToRefreshTriggersCallback() async throws {
+        let station = try XCTUnwrap(TransitStation.line1StationPairs.first)
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
+        let sampleArrival = Arrival(
+            routeShortName: "1 Line",
+            tripHeadsign: "Lynnwood City Center",
+            scheduledArrivalTimeMs: nowMs + 300_000,
+            predictedArrivalTimeMs: nowMs + 300_000,
+            status: "default"
+        )
+        var pullRefreshCount = 0
+        let refreshed = expectation(description: "Arrivals list pull-to-refresh triggered")
+
+        let view = HomeTabView(
+            selectedArrivalStopIDs: [station.northboundStop.stopID, station.southboundStop.stopID],
+            selectedStationPair: station,
+            selectedStationDisplayName: station.name,
+            selectedStopID: station.southboundStop.stopID,
+            selectedTransitMethodRawValue: .constant(TransitMethod.line1.rawValue),
+            selectedMethod: .line1,
+            arrivals: [sampleArrival],
+            activeAlerts: [],
+            groupedArrivalSections: [
+                ArrivalSection(title: "To Lynnwood", direction: .primary, arrivals: [sampleArrival])
+            ],
+            isLoading: false,
+            errorMessage: nil,
+            isShowingStaleArrivals: false,
+            lastUpdatedAt: Date(),
+            nearbyLinePreview: nil,
+            nearbyLinePreviewMessage: nil,
+            quickStartStations: [station],
+            isShowingNearestQuickStart: false,
+            reloadKey: "\(station.northboundStop.stopID),\(station.southboundStop.stopID)",
+            nearbyLineReloadKey: "test-station",
+            onLoadArrivals: { _ in },
+            onPullToRefresh: {
+                pullRefreshCount += 1
+                refreshed.fulfill()
+            },
+            onRequestLocationAuthorization: {},
+            onLoadNearbyLinePreview: {},
+            onAdvanceDemoPreview: { _ in },
+            onSelectStation: { _ in }
+        )
+        .environment(AuthManager())
+        .environment(UserProfileSyncService())
+        .environment(SubscriptionManager(startStoreKitListeners: false))
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        let host = UIHostingController(rootView: view)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        let scrollView = try await waitForRefreshableScrollView(in: window)
+        let refreshControl = try XCTUnwrap(scrollView.refreshControl)
+
+        refreshControl.beginRefreshing()
+        refreshControl.sendActions(for: .valueChanged)
+
+        await fulfillment(of: [refreshed], timeout: 3.0)
+        XCTAssertEqual(pullRefreshCount, 1)
+    }
+
+    private func waitForRefreshableScrollView(in rootView: UIView, timeout: TimeInterval = 3.0) async throws -> UIScrollView {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            rootView.setNeedsLayout()
+            rootView.layoutIfNeeded()
+            if let found = findRefreshableScrollView(in: rootView) {
+                return found
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("Expected a UIScrollView with a UIRefreshControl attached inside HomeTabView")
+        throw NSError(domain: "SoundlyTests", code: 1)
+    }
+
+    private func findRefreshableScrollView(in view: UIView) -> UIScrollView? {
+        if let scrollView = view as? UIScrollView, scrollView.refreshControl != nil {
+            return scrollView
+        }
+        for subview in view.subviews {
+            if let found = findRefreshableScrollView(in: subview) {
+                return found
+            }
+        }
+        return nil
     }
 }
 

@@ -45,6 +45,7 @@ struct HomeTabView: View {
 
     // Callback functions let this view request work without knowing how it is implemented.
     let onLoadArrivals: (_ showLoading: Bool) async -> Void
+    let onPullToRefresh: () async -> Void
     let onRequestLocationAuthorization: () -> Void
     let onLoadNearbyLinePreview: () async -> Void
     let onAdvanceDemoPreview: (_ advance: Bool) async -> Void
@@ -56,9 +57,7 @@ struct HomeTabView: View {
     private var watchStore = TripWatchStore.shared
     private var tipStore = OnboardingTipStore.shared
     @State private var isAlertsExpanded = false
-    @State private var alertCardGlobalFrame: CGRect = .zero
-    @State private var floatingAlertDismissGlobalFrame: CGRect = .zero
-    @State private var homeContentGlobalTopY: CGFloat = 0
+    @State private var alertGeometry = HomeAlertGeometryStore()
     @State private var isAlertHeaderScrolledOffscreen = false
     @State private var isProfilePillExpanded = false
     @State private var isShowingStationPicker = false
@@ -114,23 +113,22 @@ struct HomeTabView: View {
                 .onGeometryChange(for: CGFloat.self) { proxy in
                     proxy.frame(in: .global).minY
                 } action: { topY in
-                    if homeContentGlobalTopY != topY {
-                        homeContentGlobalTopY = topY
-                    }
+                    alertGeometry.homeContentGlobalTopY = topY
                 }
             }
             .simultaneousGesture(
                 SpatialTapGesture(coordinateSpace: .global)
                     .onEnded { value in
                         guard isAlertsExpanded else { return }
-                        if alertCardGlobalFrame != .zero && alertCardGlobalFrame.contains(value.location) {
+                        if alertGeometry.alertCardGlobalFrame != .zero && alertGeometry.alertCardGlobalFrame.contains(value.location) {
                             return
                         }
-                        if floatingAlertDismissGlobalFrame != .zero && floatingAlertDismissGlobalFrame.contains(value.location) {
+                        if alertGeometry.floatingAlertDismissGlobalFrame != .zero && alertGeometry.floatingAlertDismissGlobalFrame.contains(value.location) {
                             return
                         }
                         collapseAlertsDropdown()
-                    }
+                    },
+                including: isAlertsExpanded ? .all : .subviews
             )
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(isPresented: $isShowingStationPicker) {
@@ -485,6 +483,10 @@ struct HomeTabView: View {
             .padding(.top, 8)
             .padding(.bottom, 16)
         }
+        .scrollBounceBehavior(.always, axes: .vertical)
+        .refreshable {
+            await onPullToRefresh()
+        }
         .onChange(of: nearestDetectedStation?.id) { _, newID in
             guard pendingAutoSelectNearestStation,
                   selectedArrivalStopIDs.isEmpty,
@@ -645,18 +647,16 @@ struct HomeTabView: View {
                         alerts: activeAlerts,
                         isExpanded: $isAlertsExpanded,
                         onFrameChange: { frame in
-                            // Fires on every scroll / animation frame. Only write @State when the value
-                            // actually changes so the whole Home list isn't invalidated ~60-120x per second.
-                            if alertCardGlobalFrame != frame {
-                                alertCardGlobalFrame = frame
-                            }
-                            let offscreen = isAlertsExpanded && frame.minY < (homeContentGlobalTopY + 6)
+                            // Fires on every scroll / animation frame. Storing geometry in a plain reference box
+                            // avoids invalidating HomeTabView ~60-120x per second during scrolling and pull-to-refresh.
+                            alertGeometry.alertCardGlobalFrame = frame
+                            let offscreen = isAlertsExpanded && frame.minY < (alertGeometry.homeContentGlobalTopY + 6)
                             if isAlertHeaderScrolledOffscreen != offscreen {
                                 isAlertHeaderScrolledOffscreen = offscreen
                             }
                         },
                         onCardDisappear: {
-                            alertCardGlobalFrame = .zero
+                            alertGeometry.alertCardGlobalFrame = .zero
                             if isAlertsExpanded, !isAlertHeaderScrolledOffscreen {
                                 isAlertHeaderScrolledOffscreen = true
                             }
@@ -740,16 +740,17 @@ struct HomeTabView: View {
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
             }
+            .scrollBounceBehavior(.always, axes: .vertical)
+            .refreshable {
+                // Native UIRefreshControl renders the pull-to-refresh spinner at the top.
+                await onPullToRefresh()
+            }
             .contentMargins(.top, 4, for: .scrollContent)
             .scrollIndicators(.hidden)
             .scrollContentBackground(.hidden)
             .background(Color.clear)
             .animation(.spring(response: 0.34, dampingFraction: 0.86), value: isShowingNearestQuickStart)
             .animation(.spring(response: 0.28, dampingFraction: 0.90), value: isAlertsExpanded)
-            .refreshable {
-                // Native UIRefreshControl already renders the pull-to-refresh spinner at the top.
-                await onLoadArrivals(false)
-            }
             .onChange(of: selectedStationDisplayName) {
                 isAlertsExpanded = false
                 if case .home(let watchedStation, _) = watchStore.activeWatch?.source,
@@ -812,10 +813,10 @@ struct HomeTabView: View {
             .onGeometryChange(for: CGRect.self) { proxy in
                 proxy.frame(in: .global)
             } action: { frame in
-                floatingAlertDismissGlobalFrame = frame
+                alertGeometry.floatingAlertDismissGlobalFrame = frame
             }
             .onDisappear {
-                floatingAlertDismissGlobalFrame = .zero
+                alertGeometry.floatingAlertDismissGlobalFrame = .zero
             }
             .accessibilityLabel(label)
             .accessibilityHint("Collapses the expanded service alert dropdown")
@@ -1073,6 +1074,13 @@ struct ArrivalSection: Identifiable {
 
     var id: String { title }
     var scrollAnchorID: String { "arrival-section-\(title)" }
+}
+
+@MainActor
+private final class HomeAlertGeometryStore {
+    var alertCardGlobalFrame: CGRect = .zero
+    var floatingAlertDismissGlobalFrame: CGRect = .zero
+    var homeContentGlobalTopY: CGFloat = 0
 }
 
 struct NearbyLinePreview {

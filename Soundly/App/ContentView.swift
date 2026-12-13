@@ -59,6 +59,7 @@ struct ContentView: View {
     @State private var stationArrivals: [Arrival] = []
     @State private var arrivalsLoadGeneration: UInt64 = 0
     @State private var arrivalsLoadedKey: String = ""
+    @State private var manualHomeRefreshCount = 0
     @State private var lastWidgetReloadAt: Date = .distantPast
     
     // Active service and holiday alerts for the selected station
@@ -224,6 +225,9 @@ struct ContentView: View {
                 nearbyLineReloadKey: nearbyLineReloadKey,
                 onLoadArrivals: { showLoading in
                     await loadArrivals(showLoading: showLoading)
+                },
+                onPullToRefresh: {
+                    await performHomePullToRefresh()
                 },
                 onRequestLocationAuthorization: {
                     locationStore.requestAuthorizationIfNeeded()
@@ -579,14 +583,76 @@ struct ContentView: View {
         return "nearby-\(authorizationKey)-\(refinementKey)-\(latitudeKey)-\(longitudeKey)-\(accuracyKey)"
     }
 
+    /// Handles user-initiated pull-to-refresh on the Home tab (both selected-station and landing views).
+    /// Runs inside an unstructured task so transient SwiftUI view updates during the pull-down gesture
+    /// never cancel the in-flight request, bypasses local HTTP cache, refreshes location when authorized,
+    /// and maintains a brief minimum spinner dwell so fast responses still give clear visual confirmation.
+    @MainActor
+    private func performHomePullToRefresh() async {
+        let refreshTask = Task { @MainActor in
+            let startedAt = ContinuousClock.now
+            manualHomeRefreshCount += 1
+            defer { manualHomeRefreshCount = max(0, manualHomeRefreshCount - 1) }
+
+            if locationStore.isAuthorized {
+                locationStore.requestLocation()
+            }
+
+            let didSucceed: Bool
+            if selectedArrivalStopIDs.isEmpty {
+                if isLocationAvailableForPreview {
+                    await loadNearbyLinePreview(bypassCache: true)
+                    didSucceed = nearbyLinePreviewMessage == nil
+                } else {
+                    await loadDemoShowcasePreview(advance: false, forceRefresh: true)
+                    didSucceed = true
+                }
+            } else {
+                await loadArrivals(
+                    showLoading: false,
+                    bypassCache: true,
+                    forceWidgetReload: true,
+                    isManualRefresh: true
+                )
+                if selectedStationPair == nil {
+                    await loadNearbyLinePreview(bypassCache: true)
+                }
+                didSucceed = errorMessage == nil
+            }
+
+            let elapsed = ContinuousClock.now - startedAt
+            let minimumDwell: Duration = .milliseconds(350)
+            if elapsed < minimumDwell {
+                try? await Task.sleep(for: minimumDwell - elapsed)
+            }
+
+            if didSucceed {
+                HapticFeedback.playImpact(style: .light)
+            }
+        }
+
+        await refreshTask.value
+    }
+
     /// Loads all Link arrivals (1 Line + 2 Line) for the current home station once per refresh,
     /// allowing the line filter to swap displayed trains instantly in memory.
     @MainActor
-    private func loadArrivals(showLoading: Bool = true) async {
-        arrivalsLoadGeneration &+= 1
-        let requestGen = arrivalsLoadGeneration
+    private func loadArrivals(
+        showLoading: Bool = true,
+        bypassCache: Bool = false,
+        forceWidgetReload: Bool = false,
+        isManualRefresh: Bool = false
+    ) async {
         let stopIDs = selectedArrivalStopIDs
         let targetReloadKey = reloadKey
+
+        // Avoid letting a periodic background poll supersede an in-flight manual pull-to-refresh for the same station.
+        if !isManualRefresh && manualHomeRefreshCount > 0 && arrivalsLoadedKey == targetReloadKey {
+            return
+        }
+
+        arrivalsLoadGeneration &+= 1
+        let requestGen = arrivalsLoadGeneration
 
         // `guard` exits early if there is no station selected.
         guard !stopIDs.isEmpty else {
@@ -640,7 +706,11 @@ struct ContentView: View {
             let (fetchedArrivals, fetchedAlerts) = try await withThrowingTaskGroup(of: (arrivals: [Arrival], alerts: [TransitAlert]).self) { group in
                 for stopID in stopIDs {
                     group.addTask {
-                        try await transitAPI.fetchArrivalsAndAlerts(stopID: stopID, method: .allRail)
+                        try await transitAPI.fetchArrivalsAndAlerts(
+                            stopID: stopID,
+                            method: .allRail,
+                            bypassCache: bypassCache
+                        )
                     }
                 }
 
@@ -686,7 +756,7 @@ struct ContentView: View {
                 alerts: uniqueAlerts,
                 timestamp: now
             )
-            reloadTransitWidget(force: false)
+            reloadTransitWidget(force: forceWidgetReload)
         } catch {
             guard !Task.isCancelled,
                   !TransitAPI.isCancellationError(error),
@@ -835,7 +905,7 @@ struct ContentView: View {
 
     /// Finds the closest Link station and shows one northbound and one south/eastbound preview.
     @MainActor
-    private func loadNearbyLinePreview() async {
+    private func loadNearbyLinePreview(bypassCache: Bool = false) async {
         switch locationStore.authorizationStatus {
         case .notDetermined:
             // User has not answered the location permission prompt yet.
@@ -872,7 +942,7 @@ struct ContentView: View {
             return
         }
 
-        if locationStore.isRefiningLocation && location.horizontalAccuracy > UserLocationStore.targetHorizontalAccuracy {
+        if !bypassCache && locationStore.isRefiningLocation && location.horizontalAccuracy > UserLocationStore.targetHorizontalAccuracy {
             // Wait for better accuracy so the nearest-station recommendation is less jumpy.
             if nearbyLinePreview?.isDemoShowcase != true {
                 nearbyLinePreview = nil
@@ -893,8 +963,16 @@ struct ContentView: View {
 
         do {
             // `async let` starts both network calls at the same time.
-            async let northboundArrivals = transitAPI.fetchArrivals(stopID: nearestStation.northboundStop.stopID, method: .allRail)
-            async let southboundArrivals = transitAPI.fetchArrivals(stopID: nearestStation.southboundStop.stopID, method: .allRail)
+            async let northboundArrivals = transitAPI.fetchArrivals(
+                stopID: nearestStation.northboundStop.stopID,
+                method: .allRail,
+                bypassCache: bypassCache
+            )
+            async let southboundArrivals = transitAPI.fetchArrivals(
+                stopID: nearestStation.southboundStop.stopID,
+                method: .allRail,
+                bypassCache: bypassCache
+            )
 
             nearbyLinePreview = NearbyLinePreview(
                 station: nearestStation,
@@ -905,14 +983,16 @@ struct ContentView: View {
             )
             nearbyLinePreviewMessage = nil
         } catch {
-            nearbyLinePreview = nil
+            if nearbyLinePreview == nil || nearbyLinePreview?.isDemoShowcase == true {
+                nearbyLinePreview = nil
+            }
             nearbyLinePreviewMessage = error.localizedDescription
         }
     }
 
     /// Rotates through shuffled Link stations every 5 seconds on the landing page when location isn't available.
     @MainActor
-    private func loadDemoShowcasePreview(advance: Bool) async {
+    private func loadDemoShowcasePreview(advance: Bool, forceRefresh: Bool = false) async {
         guard shouldKeepDemoPreview else { return }
         if demoStations.isEmpty {
             demoStations = TransitStation.showcaseStationPairs.shuffled()
@@ -933,7 +1013,7 @@ struct ContentView: View {
         }
 
         let currentStation = demoStations[demoStationIndex % demoStations.count]
-        if let preview = await fetchOrCachedDemoPreview(for: currentStation),
+        if let preview = await fetchOrCachedDemoPreview(for: currentStation, forceRefresh: forceRefresh),
            shouldKeepDemoPreview {
             withAnimation(.smooth(duration: 0.35)) {
                 nearbyLinePreview = preview
@@ -941,7 +1021,7 @@ struct ContentView: View {
         }
 
         // Pre-warm the next station in the background so the next 5-second transition is instant.
-        if demoStations.count > 1 {
+        if !forceRefresh, demoStations.count > 1 {
             let nextStation = demoStations[(demoStationIndex + 1) % demoStations.count]
             Task { @MainActor in
                 _ = await fetchOrCachedDemoPreview(for: nextStation)
@@ -950,15 +1030,27 @@ struct ContentView: View {
     }
 
     @MainActor
-    private func fetchOrCachedDemoPreview(for station: TransitStationPair) async -> NearbyLinePreview? {
-        if let cached = demoPreviewCache[station.id],
+    private func fetchOrCachedDemoPreview(
+        for station: TransitStationPair,
+        forceRefresh: Bool = false
+    ) async -> NearbyLinePreview? {
+        if !forceRefresh,
+           let cached = demoPreviewCache[station.id],
            Date().timeIntervalSince(cached.fetchedAt) < demoPreviewCacheTTL {
             return cached.preview
         }
 
         do {
-            async let northboundArrivals = transitAPI.fetchArrivals(stopID: station.northboundStop.stopID, method: .allRail)
-            async let southboundArrivals = transitAPI.fetchArrivals(stopID: station.southboundStop.stopID, method: .allRail)
+            async let northboundArrivals = transitAPI.fetchArrivals(
+                stopID: station.northboundStop.stopID,
+                method: .allRail,
+                bypassCache: forceRefresh
+            )
+            async let southboundArrivals = transitAPI.fetchArrivals(
+                stopID: station.southboundStop.stopID,
+                method: .allRail,
+                bypassCache: forceRefresh
+            )
             let preview = NearbyLinePreview(
                 station: station,
                 northboundArrivals: Array(try await northboundArrivals.prefix(summaryArrivalLimit)),
