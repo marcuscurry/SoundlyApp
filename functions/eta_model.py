@@ -1090,15 +1090,14 @@ class GBDTResidualModel:
 
         # Smooth zero-horizon boundary convergence: when a train has fresh telemetry (<= 60s)
         # and is under 3 minutes from the platform, smoothly taper multi-stop drift adjustments
-        # so empirical ETAs converge seamlessly to live track-circuit arrival at boarding.
+        # to 0.0 inside the final 20s boarding window so platform boarding detection never lags.
         tapered_residual = raw_residual
-        if (
-            oba_remaining is not None
-            and 0.0 <= oba_remaining < 180.0
-            and (telemetry_age is None or telemetry_age <= 60.0)
-        ):
-            taper = max(0.15, oba_remaining / 180.0)
-            tapered_residual = raw_residual * taper
+        if oba_remaining is not None and (telemetry_age is None or telemetry_age <= 60.0):
+            if oba_remaining <= 20.0 and (stops_away is None or stops_away <= 0.0):
+                tapered_residual = 0.0
+            elif 0.0 <= oba_remaining < 180.0:
+                taper = max(0.0, (oba_remaining - 20.0) / 160.0)
+                tapered_residual = raw_residual * taper
 
         applied_residual = tapered_residual
         empirical_dt: datetime | None = None

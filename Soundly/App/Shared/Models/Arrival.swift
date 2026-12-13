@@ -23,6 +23,9 @@ struct Arrival: Identifiable, Codable, Hashable {
     let status: String
     let tripStatus: TripStatus?
     let situationIDs: [String]?
+    let obaPredictedArrivalTimeMs: Int64?
+    let empiricalResidualSeconds: Double?
+    let empiricalModelVersion: String?
 
     init(
         tripID: String? = nil,
@@ -38,7 +41,10 @@ struct Arrival: Identifiable, Codable, Hashable {
         predictedDepartureTimeMs: Int64? = nil,
         status: String,
         tripStatus: TripStatus? = nil,
-        situationIDs: [String]? = nil
+        situationIDs: [String]? = nil,
+        obaPredictedArrivalTimeMs: Int64? = nil,
+        empiricalResidualSeconds: Double? = nil,
+        empiricalModelVersion: String? = nil
     ) {
         self.tripID = tripID
         self.routeShortName = routeShortName
@@ -54,6 +60,9 @@ struct Arrival: Identifiable, Codable, Hashable {
         self.status = status
         self.tripStatus = tripStatus
         self.situationIDs = situationIDs
+        self.obaPredictedArrivalTimeMs = obaPredictedArrivalTimeMs
+        self.empiricalResidualSeconds = empiricalResidualSeconds
+        self.empiricalModelVersion = empiricalModelVersion
     }
 
     enum CodingKeys: String, CodingKey {
@@ -71,6 +80,9 @@ struct Arrival: Identifiable, Codable, Hashable {
         case status
         case tripStatus
         case situationIDs = "situationIds"
+        case obaPredictedArrivalTimeMs = "obaPredictedArrivalTime"
+        case empiricalResidualSeconds
+        case empiricalModelVersion
     }
 
     var id: String {
@@ -172,6 +184,15 @@ struct Arrival: Identifiable, Codable, Hashable {
         }
 
         return predictedArrivalTimeMs
+    }
+
+    /// Raw OneBusAway predicted arrival timestamp (ms) preserved before Soundly's empirical GBDT adjustment.
+    nonisolated var validObaBaselineArrivalTimeMs: Int64? {
+        guard let obaPredictedArrivalTimeMs, obaPredictedArrivalTimeMs > 0 else {
+            return nil
+        }
+
+        return obaPredictedArrivalTimeMs
     }
 
     /// Keeps a train visible on the arrival board while it is still approaching, held upstream, or actively
@@ -474,6 +495,47 @@ struct Arrival: Identifiable, Codable, Hashable {
 
     var clockTimeText: String {
         effectiveArrivalDate.formatted(date: .omitted, time: .shortened)
+    }
+
+    /// Minimum empirical shift (seconds) required before displaying crossed-out raw OneBusAway clock time.
+    static let empiricalDisplayThresholdSeconds: Double = 45.0
+    /// Upper sanity cap (seconds) so rescued multi-hour OneBusAway clock-skew glitches don't display wild strikethroughs.
+    private static let maxPlausibleStrikethroughDeltaSeconds: Double = 3_600.0
+
+    /// Compact crossed-out OneBusAway baseline clock string (e.g. `"9:59"` beside `"10:00 PM"`), or `nil`
+    /// when the empirical shift is `< 45s`, falls within the same formatted wall-clock minute, or rescued a multi-hour OBA skew glitch.
+    var strikethroughObaClockText: String? {
+        guard isPredicted,
+              let obaMs = validObaBaselineArrivalTimeMs else {
+            return nil
+        }
+
+        let deltaSeconds = Double(effectiveArrivalTimeMs - obaMs) / 1_000.0
+        guard abs(deltaSeconds) >= Self.empiricalDisplayThresholdSeconds,
+              abs(deltaSeconds) <= Self.maxPlausibleStrikethroughDeltaSeconds else {
+            return nil
+        }
+
+        let obaDate = Date(timeIntervalSince1970: TimeInterval(obaMs) / 1_000)
+        let fullObaClock = obaDate.formatted(date: .omitted, time: .shortened)
+        let empClock = clockTimeText
+        guard fullObaClock != empClock else {
+            return nil
+        }
+
+        return Self.stripSharedTrailingMeridiem(from: fullObaClock, matching: empClock)
+    }
+
+    private static func stripSharedTrailingMeridiem(from candidate: String, matching reference: String) -> String {
+        for period in ["AM", "PM", "am", "pm"] {
+            for separator in [" ", "\u{202F}", "\u{00A0}"] {
+                let suffix = "\(separator)\(period)"
+                if candidate.hasSuffix(suffix) && reference.hasSuffix(suffix) {
+                    return String(candidate.dropLast(suffix.count))
+                }
+            }
+        }
+        return candidate
     }
 
     var statusText: String? {

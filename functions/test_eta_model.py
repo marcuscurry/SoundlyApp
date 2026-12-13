@@ -304,6 +304,55 @@ class ShadowModeAndFeedbackSyncTests(unittest.TestCase):
             self.assertEqual(len(eta_shadow._SHADOW_BUFFER), 0)
             fake_bq.insert_rows_json.assert_called_once()
 
+            # Verify live serving (`ETA_LIVE_SERVING_ENABLED=true`) rewrites predictedArrivalTime,
+            # preserves obaPredictedArrivalTime, emits X-Soundly-ETA-Model, and caches in L1.
+            live_env = {
+                "ETA_LIVE_SERVING_ENABLED": "true",
+                "ETA_SHADOW_ENABLED": "true",
+                "ETA_SHADOW_MODEL_PATH": str(model_path),
+                "ETA_SHADOW_BQ_WRITE": "false",
+                "ETA_SHADOW_LOG_STDOUT": "false",
+            }
+            eta_shadow._SEEN_SHADOW_KEYS.clear()
+            eta_shadow._SHADOW_BUFFER.clear()
+            live_l1 = {}
+            with patch.dict("os.environ", live_env, clear=False):
+                live_body, live_status, live_hdrs = arrivals_proxy.resolve_arrivals(
+                    stop_id="40_1121",
+                    minutes_before=0,
+                    minutes_after=60,
+                    min_observed_at_ms=0,
+                    api_key="k",
+                    l1_cache=live_l1,
+                    requests_module=req_mod,
+                    now_fn=lambda: 1796788400.0,
+                )
+                cached_body, _, cached_hdrs = arrivals_proxy.resolve_arrivals(
+                    stop_id="40_1121",
+                    minutes_before=0,
+                    minutes_after=60,
+                    min_observed_at_ms=0,
+                    api_key="k",
+                    l1_cache=live_l1,
+                    requests_module=req_mod,
+                    now_fn=lambda: 1796788402.0,
+                )
+
+            self.assertEqual(live_status, 200)
+            self.assertEqual(live_hdrs.get("X-Soundly-ETA-Model"), "gbdt_shadow_test")
+            self.assertEqual(cached_hdrs.get("X-Soundly-ETA-Model"), "gbdt_shadow_test")
+            self.assertEqual(live_body, cached_body)
+            decoded_live = json.loads(live_body)
+            item = decoded_live["data"]["entry"]["arrivalsAndDepartures"][0]
+            self.assertEqual(item["obaPredictedArrivalTime"], 1796788970000)
+            self.assertGreater(item["predictedArrivalTime"], 1796788970000 + 30000)
+            self.assertEqual(item["empiricalModelVersion"], "gbdt_shadow_test")
+            self.assertAlmostEqual(
+                (item["predictedArrivalTime"] - item["obaPredictedArrivalTime"]) / 1000.0,
+                item["empiricalResidualSeconds"],
+                places=1,
+            )
+
     def test_firestore_feedback_parser_hashes_uid_and_filters_categories(self):
         self.assertIsNone(
             eta_shadow.parse_firestore_feedback_doc("doc_bug", {"category": "bug"})

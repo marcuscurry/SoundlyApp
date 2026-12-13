@@ -65,16 +65,6 @@ final class SubscriptionManagerStoreKitTests: XCTestCase {
 
     // MARK: - Purchase
 
-    func testDiagnosticProductsLoadDirectly() async throws {
-        print("SKDIAG bundled url:", Bundle(for: Self.self).url(forResource: "SoundlyPro", withExtension: "storekit") as Any)
-        do {
-            let products = try await Product.products(for: SoundlyProProductID.allIDs)
-            print("SKDIAG products:", products.map { "\($0.id) | \($0.displayName) | \($0.displayPrice)" })
-        } catch {
-            print("SKDIAG products error:", error)
-        }
-    }
-
     func testStartsOnFreeTierWithNoTransactions() async {
         await manager.refreshEntitlements()
 
@@ -245,15 +235,31 @@ final class SubscriptionManagerStoreKitTests: XCTestCase {
 
     // MARK: - Expiry → free-tier downgrade
 
+    func testDisablingAutoRenewKeepsProActiveUntilExpiry() async throws {
+        _ = await manager.purchase(productID: .monthly, firebaseUID: uid)
+        XCTAssertTrue(manager.hasActiveAutoRenewingSubscription)
+
+        let transaction = try XCTUnwrap(session.allTransactions().last)
+        try session.disableAutoRenewForTransaction(identifier: transaction.identifier)
+
+        let autoRenewDisabled = await waitUntil {
+            await self.manager.refreshEntitlements()
+            return !self.manager.hasActiveAutoRenewingSubscription
+        }
+        XCTAssertTrue(autoRenewDisabled)
+        XCTAssertTrue(manager.isPro, "Cancelling auto-renew must keep Pro active until period expiry")
+    }
+
     func testMonthlyExpiryDowngradesToFreeTier() async throws {
         _ = await manager.purchase(productID: .monthly, firebaseUID: uid)
         XCTAssertTrue(manager.isPro)
 
-        let transaction = try XCTUnwrap(session.allTransactions().last)
-        try session.disableAutoRenewForTransaction(identifier: transaction.identifier)
         try session.expireSubscription(productIdentifier: SoundlyProProductID.monthly.rawValue)
 
         let downgraded = await waitUntil {
+            // SKTestSession.expireSubscription mutates Octane's store without always invalidating
+            // storekitd's in-memory TransactionQuery cache; AppStore.sync() forces a fresh read.
+            try? await AppStore.sync()
             await self.manager.refreshEntitlements()
             return !self.manager.isPro
         }
@@ -267,11 +273,10 @@ final class SubscriptionManagerStoreKitTests: XCTestCase {
     func testAnnualExpiryAfterTrialDowngradesToFreeTier() async throws {
         _ = await manager.purchase(productID: .annual, firebaseUID: uid)
 
-        let transaction = try XCTUnwrap(session.allTransactions().last)
-        try session.disableAutoRenewForTransaction(identifier: transaction.identifier)
         try session.expireSubscription(productIdentifier: SoundlyProProductID.annual.rawValue)
 
         let downgraded = await waitUntil {
+            try? await AppStore.sync()
             await self.manager.refreshEntitlements()
             return !self.manager.isPro
         }
@@ -299,6 +304,7 @@ final class SubscriptionManagerStoreKitTests: XCTestCase {
         _ = await manager.purchase(productID: .lifetime, firebaseUID: uid)
 
         try session.expireSubscription(productIdentifier: SoundlyProProductID.monthly.rawValue)
+        try? await AppStore.sync()
         await manager.refreshEntitlements()
 
         XCTAssertTrue(manager.isPro)

@@ -170,49 +170,76 @@ struct Provider: TimelineProvider {
 
         Task {
             do {
-                let arrivals: [Arrival]
+                let rawArrivals: [Arrival]
                 let fetchedAt: Date
-                if let sharedFresh = SharedStore.loadStationArrivalsCache(forStopIDs: stopIDs, maxAge: 25) {
-                    // Reuse fresh (<25s) arrivals already fetched by the main app for this station.
-                    arrivals = TransitAPI.sanitizedArrivals(sharedFresh.arrivals, method: method)
+                if let sharedFresh = SharedStore.loadStationArrivalsCache(
+                    forStopIDs: stopIDs,
+                    maxAge: TabbedMeridianWidgetConfig.sharedFreshCacheTTL,
+                    in: defaults
+                ) {
+                    // Reuse fresh (<75s) `.allRail` arrivals already fetched by the main app or Multi-Station widget.
+                    rawArrivals = sharedFresh.arrivals
                     fetchedAt = sharedFresh.timestamp
                 } else {
-                    arrivals = try await fetchArrivals(stopIDs: stopIDs, method: method)
-                    fetchedAt = .now
+                    let fetched = try await fetchArrivals(stopIDs: stopIDs, method: .allRail)
+                    let now = Date.now
+                    rawArrivals = fetched
+                    fetchedAt = now
+                    SharedStore.saveStationArrivalsCache(
+                        stopIDs: stopIDs,
+                        arrivals: fetched,
+                        preserveExistingAlerts: true,
+                        timestamp: now,
+                        in: defaults
+                    )
+                    SharedStore.notifyPeerWidgetIfEligible(
+                        kind: TabbedMeridianWidgetConfig.widgetKind,
+                        in: defaults
+                    )
                 }
 
-                let showClosed = arrivals.isEmpty && method.isCurrentlyClosedForNight
-                let entry = TransitWidgetEntry(
-                    date: .now,
+                let initialVisible = TabbedMeridianWidgetConfig.visibleArrivalsForSlice(
+                    from: rawArrivals,
+                    method: method,
+                    sliceDate: .now,
                     fetchedAt: fetchedAt,
-                    state: showClosed ? .closed : (arrivals.isEmpty ? .empty : .loaded),
-                    stopName: stopName,
-                    arrivals: Provider.visibleArrivalsByDirection(from: arrivals),
-                    selectedMethod: method,
-                    trainStyle: trainStyle,
-                    message: showClosed
-                        ? "Service closed for the night. Resumes at \(method.serviceResumeTimeText)."
-                        : (arrivals.isEmpty ? "No matching trains in the next hour." : nil)
+                    perDirectionLimit: visibleWidgetArrivalLimit
                 )
-                completion(Provider.timeline(from: entry, refreshInterval: showClosed ? widgetNeedsSelectionRefreshInterval : widgetLoadedRefreshInterval))
+                let showClosed = initialVisible.isEmpty && method.isCurrentlyClosedForNight
+                completion(
+                    Provider.arrivalsTimeline(
+                        rawArrivals: rawArrivals,
+                        fetchedAt: fetchedAt,
+                        stopName: stopName,
+                        method: method,
+                        trainStyle: trainStyle,
+                        refreshInterval: showClosed ? widgetNeedsSelectionRefreshInterval : widgetLoadedRefreshInterval
+                    )
+                )
             } catch {
                 if let staleCache = SharedStore.loadStationArrivalsCache(
                     forStopIDs: stopIDs,
-                    maxAge: widgetStaleCacheFallbackMaxAge
+                    maxAge: widgetStaleCacheFallbackMaxAge,
+                    in: defaults
                 ) {
-                    let arrivals = TransitAPI.sanitizedArrivals(staleCache.arrivals, method: method)
-                    if !arrivals.isEmpty {
-                        let entry = TransitWidgetEntry(
-                            date: .now,
-                            fetchedAt: staleCache.timestamp,
-                            state: .loaded,
-                            stopName: stopName,
-                            arrivals: Provider.visibleArrivalsByDirection(from: arrivals),
-                            selectedMethod: method,
-                            trainStyle: trainStyle,
-                            message: nil
+                    let initialVisible = TabbedMeridianWidgetConfig.visibleArrivalsForSlice(
+                        from: staleCache.arrivals,
+                        method: method,
+                        sliceDate: .now,
+                        fetchedAt: staleCache.timestamp,
+                        perDirectionLimit: visibleWidgetArrivalLimit
+                    )
+                    if !initialVisible.isEmpty {
+                        completion(
+                            Provider.arrivalsTimeline(
+                                rawArrivals: staleCache.arrivals,
+                                fetchedAt: staleCache.timestamp,
+                                stopName: stopName,
+                                method: method,
+                                trainStyle: trainStyle,
+                                refreshInterval: widgetErrorRefreshInterval
+                            )
                         )
-                        completion(Provider.timeline(from: entry, refreshInterval: widgetErrorRefreshInterval))
                         return
                     }
                 }
@@ -232,12 +259,54 @@ struct Provider: TimelineProvider {
         }
     }
 
+    private static func arrivalsTimeline(
+        rawArrivals: [Arrival],
+        fetchedAt: Date,
+        stopName: String,
+        method: TransitMethod,
+        trainStyle: WidgetTrainStyle,
+        refreshInterval: TimeInterval
+    ) -> Timeline<TransitWidgetEntry> {
+        let startDate = Date.now
+        let sliceDates = TabbedMeridianWidgetConfig.alignedTimelineDates(
+            from: startDate,
+            refreshInterval: refreshInterval
+        )
+        let entries = sliceDates.map { sliceDate in
+            let sliceArrivals = TabbedMeridianWidgetConfig.visibleArrivalsForSlice(
+                from: rawArrivals,
+                method: method,
+                sliceDate: sliceDate,
+                fetchedAt: fetchedAt,
+                perDirectionLimit: visibleWidgetArrivalLimit
+            )
+            let showClosed = sliceArrivals.isEmpty && method.isCurrentlyClosedForNight(at: sliceDate)
+            return TransitWidgetEntry(
+                date: sliceDate,
+                fetchedAt: fetchedAt,
+                state: showClosed ? .closed : (sliceArrivals.isEmpty ? .empty : .loaded),
+                stopName: stopName,
+                arrivals: sliceArrivals,
+                selectedMethod: method,
+                trainStyle: trainStyle,
+                message: showClosed
+                    ? "Service closed for the night. Resumes at \(method.serviceResumeTimeText)."
+                    : (sliceArrivals.isEmpty ? "No matching trains in the next hour." : nil)
+            )
+        }
+
+        return Timeline(entries: entries, policy: .after(startDate.addingTimeInterval(refreshInterval)))
+    }
+
     private static func timeline(from entry: TransitWidgetEntry, refreshInterval: TimeInterval) -> Timeline<TransitWidgetEntry> {
-        let startDate = Date()
-        let entryCount = max(1, Int(refreshInterval / 60))
-        let entries = (0..<entryCount).map { offset in
+        let startDate = Date.now
+        let sliceDates = TabbedMeridianWidgetConfig.alignedTimelineDates(
+            from: startDate,
+            refreshInterval: refreshInterval
+        )
+        let entries = sliceDates.map { sliceDate in
             TransitWidgetEntry(
-                date: startDate.addingTimeInterval(TimeInterval(offset) * 60),
+                date: sliceDate,
                 fetchedAt: entry.fetchedAt,
                 state: entry.state,
                 stopName: entry.stopName,
@@ -265,25 +334,10 @@ struct Provider: TimelineProvider {
             return [
                 stationPair.northboundStop.stopID,
                 stationPair.southboundStop.stopID,
-            ]
+            ].filter { !$0.isEmpty }
         }
 
         return stopID.isEmpty ? [] : [stopID]
-    }
-
-    private static func visibleArrivalsByDirection(from arrivals: [Arrival]) -> [Arrival] {
-        let primaryArrivals = arrivals
-            .filter { $0.routeDirection == .primary }
-            .prefix(visibleWidgetArrivalLimit)
-        let secondaryArrivals = arrivals
-            .filter { $0.routeDirection == .secondary }
-            .prefix(visibleWidgetArrivalLimit)
-        let unknownArrivals = arrivals
-            .filter { $0.routeDirection == .unknown }
-            .prefix(visibleWidgetArrivalLimit)
-
-        return (Array(primaryArrivals) + Array(secondaryArrivals) + Array(unknownArrivals))
-            .sorted { $0.effectiveArrivalDate < $1.effectiveArrivalDate }
     }
 
     private func fetchArrivals(stopIDs: [String], method: TransitMethod) async throws -> [Arrival] {
@@ -475,7 +529,8 @@ struct TransitWidgetEntryView: View {
                 southboundArrivals: secondaryDirectionArrivals,
                 entryDate: entry.date,
                 isSmall: true,
-                styleMode: .live
+                styleMode: .live,
+                fetchedAt: entry.fetchedAt
             )
             .frame(width: 36)
             .padding(.leading, 7)
@@ -502,7 +557,8 @@ struct TransitWidgetEntryView: View {
                 SmallMeridianDirectionRow(
                     directionLabel: "↑ \(smallPrimaryHeadsignLabel)",
                     arrivals: primaryDirectionArrivals,
-                    entryDate: entry.date
+                    entryDate: entry.date,
+                    fetchedAt: entry.fetchedAt
                 )
 
                 Rectangle()
@@ -513,7 +569,8 @@ struct TransitWidgetEntryView: View {
                 SmallMeridianDirectionRow(
                     directionLabel: "↓ \(smallSecondaryHeadsignLabel)",
                     arrivals: secondaryDirectionArrivals,
-                    entryDate: entry.date
+                    entryDate: entry.date,
+                    fetchedAt: entry.fetchedAt
                 )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -558,7 +615,8 @@ struct TransitWidgetEntryView: View {
                     arrivals: primaryDirectionArrivals,
                     fallbackDestination: "Toward Lynnwood · next hr",
                     entryDate: entry.date,
-                    alignment: .leading
+                    alignment: .leading,
+                    fetchedAt: entry.fetchedAt
                 )
 
                 StationAccurateMeridianView(
@@ -568,7 +626,8 @@ struct TransitWidgetEntryView: View {
                     southboundArrivals: secondaryDirectionArrivals,
                     entryDate: entry.date,
                     isSmall: false,
-                    styleMode: .live
+                    styleMode: .live,
+                    fetchedAt: entry.fetchedAt
                 )
                 .frame(width: 42, height: 96)
 
@@ -577,7 +636,8 @@ struct TransitWidgetEntryView: View {
                     arrivals: secondaryDirectionArrivals,
                     fallbackDestination: "\(entry.selectedMethod.secondaryDirectionTitle) · next hr",
                     entryDate: entry.date,
-                    alignment: .trailing
+                    alignment: .trailing,
+                    fetchedAt: entry.fetchedAt
                 )
             }
 
@@ -965,6 +1025,7 @@ private struct SmallMeridianDirectionRow: View {
     let directionLabel: String
     let arrivals: [Arrival]
     let entryDate: Date
+    var fetchedAt: Date? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -983,7 +1044,8 @@ private struct SmallMeridianDirectionRow: View {
                 ThreeTierArrivalTimesRow(
                     arrivals: arrivals,
                     entryDate: entryDate,
-                    isSmall: true
+                    isSmall: true,
+                    fetchedAt: fetchedAt
                 )
             }
         }
@@ -998,10 +1060,13 @@ struct MediumMeridianDirectionDeck: View {
     let entryDate: Date
     let alignment: HorizontalAlignment
     var isCompactMedium: Bool = false
+    var fetchedAt: Date? = nil
 
     private var leadTier: WidgetProximityTier? {
         guard let first = arrivals.first else { return nil }
-        return WidgetProximityTier(minutes: WidgetArrivalFormatting.minutesUntil(first, relativeTo: entryDate))
+        return WidgetProximityTier(
+            minutes: WidgetArrivalFormatting.minutesUntil(first, relativeTo: entryDate, fetchedAt: fetchedAt)
+        )
     }
 
     private var leadLineColor: Color {
@@ -1026,7 +1091,8 @@ struct MediumMeridianDirectionDeck: View {
                     arrivals: arrivals,
                     entryDate: entryDate,
                     isSmall: false,
-                    isCompactMedium: isCompactMedium
+                    isCompactMedium: isCompactMedium,
+                    fetchedAt: fetchedAt
                 )
             }
 
@@ -1043,7 +1109,9 @@ struct MediumMeridianDirectionDeck: View {
         guard let firstArrival = arrivals.first else {
             return fallbackDestination
         }
-        let tier = WidgetProximityTier(minutes: WidgetArrivalFormatting.minutesUntil(firstArrival, relativeTo: entryDate))
+        let tier = WidgetProximityTier(
+            minutes: WidgetArrivalFormatting.minutesUntil(firstArrival, relativeTo: entryDate, fetchedAt: fetchedAt)
+        )
         switch tier {
         case .atPlatform:
             return "Boarding at platform"
@@ -1060,6 +1128,7 @@ struct ThreeTierArrivalTimesRow: View {
     let entryDate: Date
     let isSmall: Bool
     var isCompactMedium: Bool = false
+    var fetchedAt: Date? = nil
 
     var body: some View {
         let leadNowFontSize: CGFloat = isSmall ? 13 : (isCompactMedium ? 16 : 17.5)
@@ -1068,7 +1137,7 @@ struct ThreeTierArrivalTimesRow: View {
 
         HStack(alignment: .firstTextBaseline, spacing: isSmall ? 4.5 : 5.5) {
             ForEach(Array(arrivals.prefix(visibleWidgetArrivalLimit).enumerated()), id: \.offset) { index, arrival in
-                let minutes = WidgetArrivalFormatting.minutesUntil(arrival, relativeTo: entryDate)
+                let minutes = WidgetArrivalFormatting.minutesUntil(arrival, relativeTo: entryDate, fetchedAt: fetchedAt)
                 let tier = WidgetProximityTier(minutes: minutes)
                 let timeText = minutes == 0 ? "Now" : "\(minutes)m"
                 let color = arrival.transitMethod?.lineColor ?? Color.secondary
@@ -1202,6 +1271,7 @@ struct StationAccurateMeridianView: View {
     let isSmall: Bool
     let styleMode: StyleMode
     var isCompactMedium: Bool = false
+    var fetchedAt: Date? = nil
 
     private struct PlottedTrain: Identifiable {
         let id: String
@@ -1757,7 +1827,7 @@ struct StationAccurateMeridianView: View {
     private func plottedTrains(from arrivals: [Arrival], prefix: String) -> [PlottedTrain] {
         guard !arrivals.isEmpty else { return [] }
         let lead = arrivals[0]
-        let leadMin = WidgetArrivalFormatting.minutesUntil(lead, relativeTo: entryDate)
+        let leadMin = WidgetArrivalFormatting.minutesUntil(lead, relativeTo: entryDate, fetchedAt: fetchedAt)
         let leadTrain = PlottedTrain(
             id: "\(prefix)-lead",
             minutes: leadMin,
@@ -1770,9 +1840,11 @@ struct StationAccurateMeridianView: View {
         // (drawn first so lead always layers cleanly on top).
         if leadTrain.tier != .furtherAway,
            let farFollowUp = arrivals.dropFirst().first(where: {
-               WidgetProximityTier(minutes: WidgetArrivalFormatting.minutesUntil($0, relativeTo: entryDate)) == .furtherAway
+               WidgetProximityTier(
+                   minutes: WidgetArrivalFormatting.minutesUntil($0, relativeTo: entryDate, fetchedAt: fetchedAt)
+               ) == .furtherAway
            }) {
-            let farMin = WidgetArrivalFormatting.minutesUntil(farFollowUp, relativeTo: entryDate)
+            let farMin = WidgetArrivalFormatting.minutesUntil(farFollowUp, relativeTo: entryDate, fetchedAt: fetchedAt)
             let farTrain = PlottedTrain(
                 id: "\(prefix)-far",
                 minutes: farMin,
@@ -2075,12 +2147,16 @@ struct StationAccurateMeridianView: View {
 }
 
 enum WidgetArrivalFormatting {
-    static func minutesUntil(_ arrival: Arrival, relativeTo entryDate: Date) -> Int {
-        arrival.minutesUntilArrival(now: entryDate)
+    static func minutesUntil(_ arrival: Arrival, relativeTo entryDate: Date, fetchedAt: Date? = nil) -> Int {
+        TabbedMeridianWidgetConfig.minutesUntilArrivalInWidget(
+            arrival,
+            at: entryDate,
+            fetchedAt: fetchedAt ?? entryDate
+        )
     }
 
-    static func minutesText(for arrival: Arrival, relativeTo entryDate: Date) -> String {
-        let minutes = minutesUntil(arrival, relativeTo: entryDate)
+    static func minutesText(for arrival: Arrival, relativeTo entryDate: Date, fetchedAt: Date? = nil) -> String {
+        let minutes = minutesUntil(arrival, relativeTo: entryDate, fetchedAt: fetchedAt)
         return minutes == 0 ? "Now" : "\(minutes)m"
     }
 

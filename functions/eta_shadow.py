@@ -82,6 +82,19 @@ def is_shadow_enabled() -> bool:
     return os.environ.get("ETA_SHADOW_ENABLED", "").lower() == "true"
 
 
+def is_live_serving_enabled() -> bool:
+    return os.environ.get("ETA_LIVE_SERVING_ENABLED", "").lower() == "true"
+
+
+def _is_link_rail_arrival(arr: dict[str, Any]) -> bool:
+    """Restrict empirical adjustments strictly to Sound Transit 1 Line & 2 Line trains."""
+    raw_route = str(arr.get("routeId") or "").strip().upper()
+    if raw_route in ("40_100479", "40_2LINE"):
+        return True
+    short_name = str(arr.get("routeShortName") or "").strip().upper()
+    return short_name in ("1 LINE", "2 LINE", "1-LINE", "2-LINE", "LINK")
+
+
 def hash_uid_for_analytics(uid: str | None) -> str:
     """One-way SHA-256 hash so raw Firebase Auth UIDs never enter BigQuery."""
     cleaned = (uid or "anonymous").strip()
@@ -275,6 +288,8 @@ def score_oba_stop_payload_shadow(
         is_pred_flag = arr.get("predicted")
         if pred_ms <= 0 or is_pred_flag is False:
             continue
+        if not _is_link_rail_arrival(arr):
+            continue
 
         trip_id = str(arr.get("tripId") or "").strip()
         stop_id = str(arr.get("stopId") or entry.get("stopId") or queried_stop_id or "").strip()
@@ -396,6 +411,147 @@ def flush_shadow_predictions(
     return len(batch_to_write)
 
 
+def process_oba_stop_response(
+    body_text: str,
+    *,
+    stop_id: str,
+    fs_client=None,
+    bq_client=None,
+    model: eta_model.GBDTResidualModel | None = None,
+    live_serving: bool | None = None,
+    shadow_logging: bool | None = None,
+    now_fn=time.time,
+) -> tuple[str, str | None, int]:
+    """Score OBA stop response, optionally enrich JSON with live empirical ETAs, and log shadow rows.
+
+    Returns:
+        `(out_body_text, applied_model_version, logged_shadow_count)`
+        Fails open to `(body_text, None, 0)` on any error so `get_arrivals` availability is unbreakable.
+    """
+    global _SHADOW_LAST_FLUSH
+
+    do_live = is_live_serving_enabled() if live_serving is None else bool(live_serving)
+    do_shadow = is_shadow_enabled() if shadow_logging is None else bool(shadow_logging)
+    if model is None and not do_live and not do_shadow:
+        return body_text, None, 0
+
+    try:
+        active_model = model or load_active_shadow_model(fs_client=fs_client, now_fn=now_fn)
+        if active_model is None:
+            return body_text, None, 0
+
+        parsed = json.loads(body_text)
+        candidates = score_oba_stop_payload_shadow(
+            parsed,
+            active_model,
+            queried_stop_id=stop_id,
+            source="live_serving" if do_live else "arrivals_proxy",
+        )
+        if not candidates:
+            return body_text, (active_model.model_version if do_live else None), 0
+
+        out_body = body_text
+        applied_version: str | None = None
+        if do_live:
+            pred_by_trip_stop: dict[tuple[str, str, int], dict[str, Any]] = {}
+            for row in candidates:
+                oba_dt = eta_model._to_utc_datetime(row["oba_predicted_arrival"])
+                oba_ms_key = int(round(oba_dt.timestamp() * 1000.0)) if oba_dt else 0
+                pred_by_trip_stop[(row["trip_id"], row["stop_id"], oba_ms_key)] = row
+
+            arr_list = ((parsed.get("data") or {}).get("entry") or {}).get("arrivalsAndDepartures") or []
+            entry_stop = str(((parsed.get("data") or {}).get("entry") or {}).get("stopId") or stop_id).strip()
+            mutated = False
+            for arr in arr_list:
+                raw_pred_ms = int(arr.get("predictedArrivalTime") or 0)
+                if raw_pred_ms <= 0 or arr.get("predicted") is False or not _is_link_rail_arrival(arr):
+                    continue
+                t_id = str(arr.get("tripId") or "").strip()
+                s_id = str(arr.get("stopId") or entry_stop).strip()
+                matched = pred_by_trip_stop.get((t_id, s_id, raw_pred_ms))
+                if matched is None:
+                    continue
+                emp_dt = eta_model._to_utc_datetime(matched["empirical_predicted_arrival"])
+                if emp_dt is None:
+                    continue
+                emp_ms = int(round(emp_dt.timestamp() * 1000.0))
+                delta_ms = emp_ms - raw_pred_ms
+
+                arr["obaPredictedArrivalTime"] = raw_pred_ms
+                arr["empiricalResidualSeconds"] = matched["predicted_residual_seconds"]
+                arr["empiricalModelVersion"] = active_model.model_version
+                arr["predictedArrivalTime"] = emp_ms
+
+                raw_dep_ms = int(arr.get("predictedDepartureTime") or 0)
+                if raw_dep_ms > 0:
+                    arr["obaPredictedDepartureTime"] = raw_dep_ms
+                    arr["predictedDepartureTime"] = max(emp_ms, raw_dep_ms + delta_ms)
+                mutated = True
+
+            if mutated:
+                out_body = json.dumps(parsed, separators=(",", ":"))
+            applied_version = active_model.model_version
+
+        accepted_count = 0
+        if do_shadow or model is not None:
+            now = now_fn()
+            minute_bucket = int(now // 60)
+            accepted: list[dict[str, Any]] = []
+            should_flush = False
+            batch_to_flush: list[dict[str, Any]] = []
+
+            bq_write_enabled = bq_client is not None or (
+                os.environ.get("ETA_SHADOW_BQ_WRITE", "true").lower() == "true"
+            )
+
+            with _BUFFER_LOCK:
+                if len(_SEEN_SHADOW_KEYS) > 4096:
+                    cutoff = now - 300.0
+                    stale_keys = [k for k, ts in _SEEN_SHADOW_KEYS.items() if ts < cutoff]
+                    for k in stale_keys:
+                        _SEEN_SHADOW_KEYS.pop(k, None)
+
+                for row in candidates:
+                    obs_dt = eta_model._to_utc_datetime(row.get("observed_at"))
+                    row_minute = int(obs_dt.timestamp() // 60) if obs_dt is not None else minute_bucket
+                    dedup_key = (
+                        row["service_date"],
+                        row["trip_id"],
+                        row["stop_id"],
+                        row_minute,
+                    )
+                    if dedup_key in _SEEN_SHADOW_KEYS:
+                        continue
+                    _SEEN_SHADOW_KEYS[dedup_key] = now
+                    accepted.append(row)
+                    _SHADOW_BUFFER.append(row)
+
+                if bq_write_enabled and _SHADOW_BUFFER:
+                    # Drain immediately so Cloud Run scale-to-zero never drops buffered observations.
+                    should_flush = True
+                    batch_to_flush = list(_SHADOW_BUFFER)
+                    _SHADOW_BUFFER.clear()
+                    _SHADOW_LAST_FLUSH = now
+
+            if os.environ.get("ETA_SHADOW_LOG_STDOUT", "true").lower() == "true":
+                for row in accepted[:3]:
+                    print(
+                        f"eta_shadow_pred model={row['model_version']} stop_id={row['stop_id']} "
+                        f"trip_id={row['trip_id']} residual_s={row['predicted_residual_seconds']} "
+                        f"source={row['source']}",
+                        flush=True,
+                    )
+
+            if should_flush and bq_write_enabled:
+                flush_shadow_predictions(batch_to_flush, bq_client=bq_client)
+            accepted_count = len(accepted)
+
+        return out_body, applied_version, accepted_count
+    except Exception as exc:
+        print(f"eta_shadow process_skip stop_id={stop_id} error={type(exc).__name__}", flush=True)
+        return body_text, None, 0
+
+
 def observe_oba_stop_response_shadow(
     body_text: str,
     *,
@@ -405,81 +561,18 @@ def observe_oba_stop_response_shadow(
     model: eta_model.GBDTResidualModel | None = None,
     now_fn=time.time,
 ) -> int:
-    """Fail-open hook invoked by `arrivals_proxy.py` after upstream fetch when `ETA_SHADOW_ENABLED=true`."""
-    global _SHADOW_LAST_FLUSH
-
-    if model is None and not is_shadow_enabled():
-        return 0
-
-    try:
-        active_model = model or load_active_shadow_model(fs_client=fs_client, now_fn=now_fn)
-        if active_model is None:
-            return 0
-
-        parsed = json.loads(body_text)
-        candidates = score_oba_stop_payload_shadow(
-            parsed,
-            active_model,
-            queried_stop_id=stop_id,
-            source="arrivals_proxy",
-        )
-        if not candidates:
-            return 0
-
-        now = now_fn()
-        minute_bucket = int(now // 60)
-        accepted: list[dict[str, Any]] = []
-        should_flush = False
-        batch_to_flush: list[dict[str, Any]] = []
-
-        bq_write_enabled = bq_client is not None or (
-            os.environ.get("ETA_SHADOW_BQ_WRITE", "true").lower() == "true"
-        )
-
-        with _BUFFER_LOCK:
-            if len(_SEEN_SHADOW_KEYS) > 4096:
-                cutoff = now - 300.0
-                stale_keys = [k for k, ts in _SEEN_SHADOW_KEYS.items() if ts < cutoff]
-                for k in stale_keys:
-                    _SEEN_SHADOW_KEYS.pop(k, None)
-
-            for row in candidates:
-                obs_dt = eta_model._to_utc_datetime(row.get("observed_at"))
-                row_minute = int(obs_dt.timestamp() // 60) if obs_dt is not None else minute_bucket
-                dedup_key = (
-                    row["service_date"],
-                    row["trip_id"],
-                    row["stop_id"],
-                    row_minute,
-                )
-                if dedup_key in _SEEN_SHADOW_KEYS:
-                    continue
-                _SEEN_SHADOW_KEYS[dedup_key] = now
-                accepted.append(row)
-                _SHADOW_BUFFER.append(row)
-
-            if bq_write_enabled and _SHADOW_BUFFER:
-                # Drain immediately so Cloud Run scale-to-zero never drops buffered observations.
-                should_flush = True
-                batch_to_flush = list(_SHADOW_BUFFER)
-                _SHADOW_BUFFER.clear()
-                _SHADOW_LAST_FLUSH = now
-
-        if os.environ.get("ETA_SHADOW_LOG_STDOUT", "true").lower() == "true":
-            for row in accepted[:3]:
-                print(
-                    f"eta_shadow_pred model={row['model_version']} stop_id={row['stop_id']} "
-                    f"trip_id={row['trip_id']} residual_s={row['predicted_residual_seconds']}",
-                    flush=True,
-                )
-
-        if should_flush and bq_write_enabled:
-            flush_shadow_predictions(batch_to_flush, bq_client=bq_client)
-
-        return len(accepted)
-    except Exception as exc:
-        print(f"eta_shadow observe_skip stop_id={stop_id} error={type(exc).__name__}", flush=True)
-        return 0
+    """Backward-compatible pure shadow observer (never mutates response body)."""
+    _, _, count = process_oba_stop_response(
+        body_text,
+        stop_id=stop_id,
+        fs_client=fs_client,
+        bq_client=bq_client,
+        model=model,
+        live_serving=False,
+        shadow_logging=True if model is not None else None,
+        now_fn=now_fn,
+    )
+    return count
 
 
 def parse_firestore_feedback_doc(doc_id: str, data: dict[str, Any]) -> dict[str, Any] | None:

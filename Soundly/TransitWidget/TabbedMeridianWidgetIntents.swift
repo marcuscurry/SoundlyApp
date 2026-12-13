@@ -132,10 +132,20 @@ struct SelectTabbedMeridianStationIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult {
+        let defaults = SharedStore.defaults
         TabbedMeridianWidgetConfig.setActiveStation(
             stationID: stationID,
-            configurationSignature: configurationSignature
+            configurationSignature: configurationSignature,
+            in: defaults
         )
+        if let pair = TransitStation.stationPair(id: stationID),
+           TabbedMeridianWidgetConfig.matchesSingleWidgetStation(pair, in: defaults) {
+            SharedStore.notifyPeerWidgetIfEligible(
+                kind: TabbedMeridianWidgetConfig.singleStationWidgetKind,
+                minInterval: 10,
+                in: defaults
+            )
+        }
         return .result()
     }
 }

@@ -1505,13 +1505,30 @@ private struct ArrivalManifestRow: View {
                     .lineLimit(1)
                     .contentTransition(.numericText())
                     .animation(.smooth(duration: 0.25), value: arrival.relativeMinutesText)
-                Text(arrival.clockTimeText)
+                if let obaStrikeText = arrival.strikethroughObaClockText {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(obaStrikeText)
+                            .strikethrough(true, color: .secondary.opacity(0.75))
+                            .foregroundStyle(.secondary.opacity(0.68))
+                        Text(arrival.clockTimeText)
+                            .foregroundStyle(.secondary)
+                    }
                     .font(.subheadline.weight(.medium))
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .contentTransition(.numericText())
                     .animation(.smooth(duration: 0.25), value: arrival.clockTimeText)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Estimated \(arrival.clockTimeText), adjusted from \(obaStrikeText)")
+                } else {
+                    Text(arrival.clockTimeText)
+                        .font(.subheadline.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .contentTransition(.numericText())
+                        .animation(.smooth(duration: 0.25), value: arrival.clockTimeText)
+                }
             }
             .fixedSize(horizontal: true, vertical: false)
         }

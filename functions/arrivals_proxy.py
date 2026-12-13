@@ -115,6 +115,7 @@ def _store_l1(
     body: str,
     created_at: float,
     observed_at_ms: int,
+    eta_model_version: str | None = None,
 ) -> dict:
     existing = l1_cache.get(cache_key)
     if existing and existing.get("observed_at_ms", 0) > observed_at_ms:
@@ -126,6 +127,8 @@ def _store_l1(
         "observed_at_ms": observed_at_ms,
         "body": body,
     }
+    if eta_model_version:
+        entry["eta_model_version"] = eta_model_version
     l1_cache[cache_key] = entry
     return entry
 
@@ -286,13 +289,21 @@ def resolve_arrivals(
             return False
         return True
 
-    def _headers(source: str, observed_ms: int, created_at: float) -> dict[str, str]:
+    def _headers(
+        source: str,
+        observed_ms: int,
+        created_at: float,
+        eta_model_version: str | None = None,
+    ) -> dict[str, str]:
         staleness = max(0, int(now - created_at))
-        return {
+        hdrs = {
             "X-Soundly-Source": source,
             "X-Soundly-Observed-At": str(observed_ms),
             "X-Soundly-Staleness-Sec": str(staleness),
         }
+        if eta_model_version:
+            hdrs["X-Soundly-ETA-Model"] = eta_model_version
+        return hdrs
 
     # Fast path 1: Lock-free L1 container RAM hit.
     cached_l1 = l1_cache.get(cache_key)
@@ -305,7 +316,12 @@ def resolve_arrivals(
         return (
             cached_l1["body"],
             200,
-            _headers("L1_FRESH", cached_l1.get("observed_at_ms", int(now * 1000)), cached_l1["created_at"]),
+            _headers(
+                "L1_FRESH",
+                cached_l1.get("observed_at_ms", int(now * 1000)),
+                cached_l1["created_at"],
+                cached_l1.get("eta_model_version"),
+            ),
         )
 
     # Single-Flight Coalescing Lock per `(stop_id, minutes_before, minutes_after)`.
@@ -323,7 +339,12 @@ def resolve_arrivals(
             return (
                 cached_l1["body"],
                 200,
-                _headers("L1_FRESH", cached_l1.get("observed_at_ms", int(now * 1000)), cached_l1["created_at"]),
+                _headers(
+                    "L1_FRESH",
+                    cached_l1.get("observed_at_ms", int(now * 1000)),
+                    cached_l1["created_at"],
+                    cached_l1.get("eta_model_version"),
+                ),
             )
 
         # Tier 2: Check shared Firestore L2 cache across Cloud Run instances.
@@ -365,7 +386,36 @@ def resolve_arrivals(
             fetched_at = now_fn()
             elapsed_ms = int((fetched_at - started_at) * 1000)
             observed_ms = extract_observed_at_ms(resp.text, int(fetched_at * 1000))
-            winner = _store_l1(l1_cache, cache_key, resp.text, fetched_at, observed_ms)
+
+            served_body = resp.text
+            applied_eta_model: str | None = None
+            if (
+                os.environ.get("ETA_LIVE_SERVING_ENABLED", "").lower() == "true"
+                or os.environ.get("ETA_SHADOW_ENABLED", "").lower() == "true"
+            ):
+                try:
+                    import eta_shadow
+
+                    served_body, applied_eta_model, _ = eta_shadow.process_oba_stop_response(
+                        resp.text,
+                        stop_id=stop_id,
+                        fs_client=fs_client,
+                        now_fn=now_fn,
+                    )
+                except Exception as shadow_exc:
+                    print(
+                        f"get_arrivals eta_hook_skip stop_id={stop_id} error={type(shadow_exc).__name__}",
+                        flush=True,
+                    )
+
+            winner = _store_l1(
+                l1_cache,
+                cache_key,
+                served_body,
+                fetched_at,
+                observed_ms,
+                eta_model_version=applied_eta_model,
+            )
             write_l2_cache_monotonic(
                 cache_key,
                 winner["body"],
@@ -373,26 +423,16 @@ def resolve_arrivals(
                 winner["observed_at_ms"],
                 fs_client=fs_client,
             )
-            if os.environ.get("ETA_SHADOW_ENABLED", "").lower() == "true":
-                try:
-                    import eta_shadow
-
-                    eta_shadow.observe_oba_stop_response_shadow(
-                        winner["body"],
-                        stop_id=stop_id,
-                        fs_client=fs_client,
-                        now_fn=now_fn,
-                    )
-                except Exception as shadow_exc:
-                    print(
-                        f"get_arrivals shadow_hook_skip stop_id={stop_id} error={type(shadow_exc).__name__}",
-                        flush=True,
-                    )
             print(f"get_arrivals success stop_id={stop_id} elapsed_ms={elapsed_ms}", flush=True)
             return (
                 winner["body"],
                 200,
-                _headers("UPSTREAM_LIVE", winner["observed_at_ms"], winner["created_at"]),
+                _headers(
+                    "UPSTREAM_LIVE",
+                    winner["observed_at_ms"],
+                    winner["created_at"],
+                    winner.get("eta_model_version"),
+                ),
             )
         except requests_module.RequestException as exc:
             print(

@@ -184,4 +184,126 @@ enum TabbedMeridianWidgetConfig {
         }
         return .line1
     }
+
+    // MARK: - Shared Single-Station & Multi-Station Timeline Synchronization
+
+    /// Shared fresh-cache TTL (seconds) used by both `TransitWidget` and `MultiStationTransitWidget` so a network
+    /// refresh or tab tap by either widget lets its peer adopt the identical snapshot without re-fetching.
+    nonisolated static let sharedFreshCacheTTL: TimeInterval = 75
+
+    /// Threshold (seconds) beyond `fetchedAt` after which a pre-scheduled WidgetKit timeline slice treats static
+    /// `tripStatus` stage fields (`numberOfStopsAway`, `nextStopID`) as historical and counts down purely from `effectiveArrivalDate`.
+    nonisolated static let liveTelemetrySnapshotWindowSeconds: TimeInterval = 35
+
+    /// Resolves the canonical platform `stopID` list currently tracked by the single-station `TransitWidget`.
+    nonisolated static func singleWidgetSelectedStopIDs(
+        in defaults: UserDefaults = SharedStore.defaults
+    ) -> [String] {
+        let stopID = defaults.string(forKey: SharedStore.selectedStopIDKey) ?? ""
+        let stationID = defaults.string(forKey: SharedStore.selectedStationIDKey) ?? ""
+        let northboundStopID = defaults.string(forKey: SharedStore.selectedNorthboundStopIDKey) ?? ""
+        let southboundStopID = defaults.string(forKey: SharedStore.selectedSouthboundStopIDKey) ?? ""
+
+        if !northboundStopID.isEmpty || !southboundStopID.isEmpty {
+            return [northboundStopID, southboundStopID].filter { !$0.isEmpty }
+        }
+
+        if let pair = TransitStation.stationPair(id: stationID) ?? TransitStation.stationPair(containing: stopID) {
+            return [pair.northboundStop.stopID, pair.southboundStop.stopID].filter { !$0.isEmpty }
+        }
+
+        return stopID.isEmpty ? [] : [stopID]
+    }
+
+    /// Returns `true` when `station` is the same station currently displayed by the single-station `TransitWidget`.
+    nonisolated static func matchesSingleWidgetStation(
+        _ station: TransitStationPair,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) -> Bool {
+        let singleKey = SharedStore.stationCacheStopKey(for: singleWidgetSelectedStopIDs(in: defaults))
+        guard !singleKey.isEmpty else { return false }
+        let stationStops = [station.northboundStop.stopID, station.southboundStop.stopID].filter { !$0.isEmpty }
+        return SharedStore.stationCacheStopKey(for: stationStops) == singleKey
+    }
+
+    /// Generates timeline slice timestamps starting immediately at `startDate`, followed by exact wall-clock
+    /// `:00` and `:30` boundaries across `refreshInterval` so independent widgets always tick in lockstep.
+    nonisolated static func alignedTimelineDates(
+        from startDate: Date = .now,
+        refreshInterval: TimeInterval,
+        stepSeconds: TimeInterval = 30
+    ) -> [Date] {
+        let safeStep = max(15, stepSeconds)
+        let endEpoch = startDate.timeIntervalSince1970 + max(safeStep, refreshInterval)
+        var dates: [Date] = [startDate]
+
+        // Snap the next slice to the next wall-clock `:00` / `:30` boundary at least 5s after `startDate`.
+        let firstAlignedEpoch = ceil((startDate.timeIntervalSince1970 + 5.0) / safeStep) * safeStep
+        var cursor = firstAlignedEpoch
+        while cursor < endEpoch {
+            dates.append(Date(timeIntervalSince1970: cursor))
+            cursor += safeStep
+        }
+        return dates
+    }
+
+    /// Filters, prunes departed trains, deduplicates, and picks the top `perDirectionLimit` upcoming trains per
+    /// direction for a specific WidgetKit timeline slice timestamp `sliceDate`.
+    static func visibleArrivalsForSlice(
+        from rawArrivals: [Arrival],
+        method: TransitMethod,
+        sliceDate: Date,
+        fetchedAt: Date,
+        perDirectionLimit: Int = 3
+    ) -> [Arrival] {
+        let useLiveTelemetryRules = sliceDate.timeIntervalSince(fetchedAt) <= liveTelemetrySnapshotWindowSeconds
+        let sliceMs = Int64(sliceDate.timeIntervalSince1970 * 1_000)
+
+        var seenKeys: Set<String> = []
+        let activeSorted = rawArrivals
+            .filter { method.matches(routeShortName: $0.routeLabel) }
+            .filter { arrival in
+                if useLiveTelemetryRules {
+                    return arrival.shouldDisplayOnArrivalBoard(at: sliceDate)
+                }
+                // On pre-baked future timeline slices (+30s..+5m), `tripStatus` hasn't been re-polled,
+                // so prune strictly once the train's platform departure / minimum 15s boarding window has passed.
+                let departureCutoffMs = max(arrival.effectiveDepartureTimeMs, arrival.effectiveArrivalTimeMs + 15_000)
+                return sliceMs <= departureCutoffMs
+            }
+            .sorted { $0.effectiveArrivalTimeMs < $1.effectiveArrivalTimeMs }
+            .filter { arrival in
+                let key: String
+                if let tripID = arrival.tripID, !tripID.isEmpty {
+                    key = "\(arrival.routeLabel)|\(tripID)|\(arrival.scheduledArrivalTimeMs)"
+                } else {
+                    key = "\(arrival.routeLabel)|\(arrival.tripHeadsign)|\(arrival.effectiveArrivalTimeMs)"
+                }
+                return seenKeys.insert(key).inserted
+            }
+
+        let primary = activeSorted.filter { $0.routeDirection == .primary }.prefix(perDirectionLimit)
+        let secondary = activeSorted.filter { $0.routeDirection == .secondary }.prefix(perDirectionLimit)
+        let unknown = activeSorted.filter { $0.routeDirection == .unknown }.prefix(perDirectionLimit)
+
+        return (Array(primary) + Array(secondary) + Array(unknown))
+            .sorted { $0.effectiveArrivalDate < $1.effectiveArrivalDate }
+    }
+
+    /// Computes countdown minutes for a widget timeline slice, avoiding stale frozen `numberOfStopsAway` stage
+    /// floors once `entryDate` advances past the initial live-telemetry snapshot window.
+    static func minutesUntilArrivalInWidget(
+        _ arrival: Arrival,
+        at entryDate: Date,
+        fetchedAt: Date
+    ) -> Int {
+        if entryDate.timeIntervalSince(fetchedAt) <= liveTelemetrySnapshotWindowSeconds {
+            return arrival.minutesUntilArrival(now: entryDate)
+        }
+        let remaining = arrival.effectiveArrivalDate.timeIntervalSince(entryDate)
+        if remaining <= 15 {
+            return 0
+        }
+        return max(1, Int((remaining / 60.0).rounded()))
+    }
 }

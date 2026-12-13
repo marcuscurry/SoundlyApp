@@ -3831,6 +3831,312 @@ final class SoundlyTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: SharedStore.selectedSouthboundStopIDKey), bellevue.southboundStop.stopID)
         XCTAssertEqual(defaults.string(forKey: SharedStore.selectedTransitMethodKey), TransitMethod.line2.rawValue)
     }
+
+    @MainActor
+    func testEmpiricalEtaStrikethroughClockAndFeedbackBaselinePreservation() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        let baseDate = try XCTUnwrap(
+            cal.date(from: DateComponents(year: 2026, month: 12, day: 12, hour: 21, minute: 59, second: 10))
+        )
+        let obaMs = Int64(baseDate.timeIntervalSince1970 * 1_000)
+        let empShiftedMs = obaMs + 72_000 // +72s -> 10:00:22 PM
+
+        // 1. JSON decoding preserves obaPredictedArrivalTime, empiricalResidualSeconds, and empiricalModelVersion.
+        let payloadJSON = """
+        {
+          "tripId": "40_trip_emp_1",
+          "routeShortName": "1 Line",
+          "tripHeadsign": "Lynnwood City Center",
+          "stopId": "40_1121",
+          "vehicleId": "40_211",
+          "numberOfStopsAway": 4,
+          "scheduledArrivalTime": \(obaMs - 60_000),
+          "predictedArrivalTime": \(empShiftedMs),
+          "obaPredictedArrivalTime": \(obaMs),
+          "empiricalResidualSeconds": 72.0,
+          "empiricalModelVersion": "gbdt_20261211_191557",
+          "status": "default"
+        }
+        """.data(using: .utf8)!
+
+        let decoded = try JSONDecoder().decode(Arrival.self, from: payloadJSON)
+        XCTAssertEqual(decoded.obaPredictedArrivalTimeMs, obaMs)
+        XCTAssertEqual(decoded.empiricalResidualSeconds, 72.0)
+        XCTAssertEqual(decoded.empiricalModelVersion, "gbdt_20261211_191557")
+
+        let strikeText = try XCTUnwrap(decoded.strikethroughObaClockText)
+        XCTAssertTrue(strikeText.contains("59"), "Expected crossed-out :59 OBA minute, got \(strikeText)")
+        XCTAssertNotEqual(strikeText, decoded.clockTimeText)
+        if decoded.clockTimeText.uppercased().contains("PM") {
+            XCTAssertFalse(strikeText.uppercased().contains("PM"), "Shared PM suffix should be stripped from \(strikeText)")
+        }
+
+        // 2. Shifts under 45s do not show a strikethrough.
+        let minorShift = Arrival(
+            routeShortName: "1 Line",
+            tripHeadsign: "Lynnwood City Center",
+            scheduledArrivalTimeMs: obaMs,
+            predictedArrivalTimeMs: obaMs + 30_000,
+            status: "default",
+            obaPredictedArrivalTimeMs: obaMs
+        )
+        XCTAssertNil(minorShift.strikethroughObaClockText)
+
+        // 3. Shifts >= 45s that remain within the exact same formatted clock minute never render duplicate times.
+        let sameMinuteStart = try XCTUnwrap(
+            cal.date(from: DateComponents(year: 2026, month: 12, day: 12, hour: 21, minute: 59, second: 5))
+        )
+        let sameMinObaMs = Int64(sameMinuteStart.timeIntervalSince1970 * 1_000)
+        let sameMinuteShift = Arrival(
+            routeShortName: "1 Line",
+            tripHeadsign: "Lynnwood City Center",
+            scheduledArrivalTimeMs: sameMinObaMs,
+            predictedArrivalTimeMs: sameMinObaMs + 48_000, // 21:59:53 -> still 9:59 PM
+            status: "default",
+            obaPredictedArrivalTimeMs: sameMinObaMs
+        )
+        XCTAssertNil(sameMinuteShift.strikethroughObaClockText)
+
+        // 4. Rescued multi-hour corrupt OBA clock-skew glitches (> 60m delta) suppress strikethrough.
+        let rescuedGlitch = Arrival(
+            routeShortName: "1 Line",
+            tripHeadsign: "Lynnwood City Center",
+            scheduledArrivalTimeMs: empShiftedMs,
+            predictedArrivalTimeMs: empShiftedMs,
+            status: "default",
+            obaPredictedArrivalTimeMs: empShiftedMs - 86_400_000
+        )
+        XCTAssertNil(rescuedGlitch.strikethroughObaClockText)
+
+        // 5. TripWatchStore preserves raw OBA baseline in `predictedArrivalTimeMs` and empirical ETA in `expectedArrivalTimeMs`.
+        let suiteName = "SoundlyTests.EmpiricalWatch.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = TripWatchStore(
+            performSystemSideEffects: false,
+            defaults: defaults,
+            persistArrivalFeedbackState: true
+        )
+        store.toggleHomeWatch(arrival: decoded, stationName: "Westlake Station", isPro: true)
+        XCTAssertEqual(store.activeWatch?.watchedArrival.validObaBaselineArrivalTimeMs, obaMs)
+        XCTAssertEqual(store.activeWatch?.watchedArrival.effectiveArrivalTimeMs, empShiftedMs)
+    }
+
+    func testWidgetTimelineSyncAlignsWallClockTicksPrunesDepartedTrainsAndRespectsHomeFilter() throws {
+        let suiteName = "SoundlyTests.WidgetSync.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let symphony = try XCTUnwrap(TransitStation.stationPair(id: "Symphony Station"))
+        let capHill = try XCTUnwrap(TransitStation.stationPair(id: "Capitol Hill Station"))
+        let pioneerSq = try XCTUnwrap(TransitStation.stationPair(id: "Pioneer Square Station"))
+        let idChinatown = try XCTUnwrap(TransitStation.stationPair(id: "International District/Chinatown Station"))
+        let symphonyStops = [symphony.northboundStop.stopID, symphony.southboundStop.stopID]
+
+        defaults.set(symphony.id, forKey: SharedStore.selectedStationIDKey)
+        defaults.set(symphony.northboundStop.stopID, forKey: SharedStore.selectedNorthboundStopIDKey)
+        defaults.set(symphony.southboundStop.stopID, forKey: SharedStore.selectedSouthboundStopIDKey)
+        defaults.set(TransitMethod.line1.rawValue, forKey: SharedStore.selectedTransitMethodKey)
+
+        XCTAssertTrue(TabbedMeridianWidgetConfig.matchesSingleWidgetStation(symphony, in: defaults))
+        XCTAssertFalse(TabbedMeridianWidgetConfig.matchesSingleWidgetStation(capHill, in: defaults))
+        XCTAssertEqual(TabbedMeridianWidgetConfig.effectiveMethod(for: symphony), .allRail)
+
+        // 1. Two widgets refreshing 15s apart snap onto the exact same wall-clock :00 / :30 slice boundaries.
+        let baseEpoch: TimeInterval = 1_800_000_000 // exact :00 boundary
+        let widgetAStart = Date(timeIntervalSince1970: baseEpoch + 7)
+        let widgetBStart = Date(timeIntervalSince1970: baseEpoch + 22)
+        let datesA = TabbedMeridianWidgetConfig.alignedTimelineDates(from: widgetAStart, refreshInterval: 300)
+        let datesB = TabbedMeridianWidgetConfig.alignedTimelineDates(from: widgetBStart, refreshInterval: 300)
+
+        XCTAssertEqual(datesA.first, widgetAStart)
+        XCTAssertEqual(datesB.first, widgetBStart)
+        XCTAssertEqual(datesA[1], Date(timeIntervalSince1970: baseEpoch + 30))
+        XCTAssertEqual(datesB[1], Date(timeIntervalSince1970: baseEpoch + 30))
+        XCTAssertEqual(Array(datesA.dropFirst().prefix(8)), Array(datesB.dropFirst().prefix(8)))
+
+        // 2. Shared `.allRail` cache preserves active app service alerts on widget writeback and supports
+        //    both Small Widget's Home filter (`.line1` / `.allRail`) and Multi-Station Widget's `.allRail`.
+        let fetchedAt = Date(timeIntervalSince1970: baseEpoch)
+        let fetchedMs = Int64(baseEpoch * 1_000)
+
+        let activeAlert = TransitAlert(
+            id: "alert-symphony-1",
+            summary: LocalizedStringValue(value: "Minor Link Delay"),
+            description: LocalizedStringValue(value: "Trains operating every 10 minutes."),
+            severity: "WARNING",
+            activeWindows: [TransitAlert.ActiveWindow(from: fetchedMs - 60_000, to: fetchedMs + 3_600_000)]
+        )
+        SharedStore.saveStationArrivalsCache(
+            stopIDs: symphonyStops,
+            arrivals: [],
+            alerts: [activeAlert],
+            timestamp: fetchedAt.addingTimeInterval(-30),
+            in: defaults
+        )
+
+        let rawArrivals: [Arrival] = [
+            // Train 1 (2 Line NB): arrives at +45s, departs at +70s
+            Arrival(
+                tripID: "trip-nb-1",
+                routeShortName: "2 Line",
+                tripHeadsign: "Lynnwood City Center",
+                stopID: symphony.northboundStop.stopID,
+                numberOfStopsAway: 1,
+                scheduledArrivalTimeMs: fetchedMs + 45_000,
+                predictedArrivalTimeMs: fetchedMs + 45_000,
+                predictedDepartureTimeMs: fetchedMs + 70_000,
+                status: "On time"
+            ),
+            // Train 2 (1 Line NB): arrives at +120s, frozen t=0 snapshot has numberOfStopsAway = 2
+            Arrival(
+                tripID: "trip-nb-2",
+                routeShortName: "1 Line",
+                tripHeadsign: "Lynnwood City Center",
+                stopID: symphony.northboundStop.stopID,
+                numberOfStopsAway: 2,
+                scheduledArrivalTimeMs: fetchedMs + 120_000,
+                predictedArrivalTimeMs: fetchedMs + 120_000,
+                predictedDepartureTimeMs: fetchedMs + 145_000,
+                status: "On time",
+                tripStatus: TripStatus(
+                    activeTripID: "trip-nb-2",
+                    closestStopID: idChinatown.northboundStop.stopID,
+                    nextStopID: pioneerSq.northboundStop.stopID,
+                    lastUpdateTimeMs: fetchedMs,
+                    phase: "IN_PROGRESS"
+                )
+            ),
+            // Train 3 (1 Line NB): arrives at +360s (6m)
+            Arrival(
+                tripID: "trip-nb-3",
+                routeShortName: "1 Line",
+                tripHeadsign: "Lynnwood City Center",
+                stopID: symphony.northboundStop.stopID,
+                scheduledArrivalTimeMs: fetchedMs + 360_000,
+                predictedArrivalTimeMs: fetchedMs + 360_000,
+                status: "On time"
+            ),
+            // Train 4 (2 Line NB): arrives at +540s (9m) — promotes into top 3 once Train 1 departs
+            Arrival(
+                tripID: "trip-nb-4",
+                routeShortName: "2 Line",
+                tripHeadsign: "Lynnwood City Center",
+                stopID: symphony.northboundStop.stopID,
+                scheduledArrivalTimeMs: fetchedMs + 540_000,
+                predictedArrivalTimeMs: fetchedMs + 540_000,
+                status: "On time"
+            ),
+            // Train 5 (1 Line NB): arrives at +720s (12m)
+            Arrival(
+                tripID: "trip-nb-5",
+                routeShortName: "1 Line",
+                tripHeadsign: "Lynnwood City Center",
+                stopID: symphony.northboundStop.stopID,
+                scheduledArrivalTimeMs: fetchedMs + 720_000,
+                predictedArrivalTimeMs: fetchedMs + 720_000,
+                status: "On time"
+            ),
+        ]
+
+        // Widget background refresh saves `.allRail` arrivals while preserving cached service alerts
+        SharedStore.saveStationArrivalsCache(
+            stopIDs: symphonyStops,
+            arrivals: rawArrivals,
+            preserveExistingAlerts: true,
+            timestamp: fetchedAt,
+            in: defaults
+        )
+
+        let sharedLoaded = try XCTUnwrap(
+            SharedStore.loadStationArrivalsCache(
+                forStopIDs: symphonyStops,
+                maxAge: TabbedMeridianWidgetConfig.sharedFreshCacheTTL,
+                now: fetchedAt.addingTimeInterval(40),
+                in: defaults
+            )
+        )
+        XCTAssertEqual(sharedLoaded.alerts.map(\.id), ["alert-symphony-1"])
+        XCTAssertEqual(sharedLoaded.arrivals.count, 5)
+
+        // Small widget with Home filter = `1 Line` sees only 1 Line trains; when Home filter = `All`, it matches Multi-Station widget identically.
+        let smallLine1AtT0 = TabbedMeridianWidgetConfig.visibleArrivalsForSlice(
+            from: sharedLoaded.arrivals,
+            method: .line1,
+            sliceDate: fetchedAt,
+            fetchedAt: fetchedAt
+        )
+        XCTAssertEqual(smallLine1AtT0.map(\.tripID), ["trip-nb-2", "trip-nb-3", "trip-nb-5"])
+
+        let allRailAtT0 = TabbedMeridianWidgetConfig.visibleArrivalsForSlice(
+            from: sharedLoaded.arrivals,
+            method: .allRail,
+            sliceDate: fetchedAt,
+            fetchedAt: fetchedAt
+        )
+        XCTAssertEqual(allRailAtT0.map(\.tripID), ["trip-nb-1", "trip-nb-2", "trip-nb-3"])
+
+        // 3. At t = +90s (past Train 1's +70s departure), Train 1 is pruned instead of sticking at "Now" and Train 4 promotes into slot #3.
+        let sliceAt90s = fetchedAt.addingTimeInterval(90)
+        let allRailAt90s = TabbedMeridianWidgetConfig.visibleArrivalsForSlice(
+            from: sharedLoaded.arrivals,
+            method: .allRail,
+            sliceDate: sliceAt90s,
+            fetchedAt: fetchedAt
+        )
+        XCTAssertEqual(allRailAt90s.map(\.tripID), ["trip-nb-2", "trip-nb-3", "trip-nb-4"])
+
+        // 4. Future pre-baked slice countdowns progress down to 0 ("Now") even when t=0 had `numberOfStopsAway == 2`.
+        let train2 = rawArrivals[1]
+        XCTAssertEqual(
+            TabbedMeridianWidgetConfig.minutesUntilArrivalInWidget(train2, at: fetchedAt, fetchedAt: fetchedAt),
+            2
+        )
+        XCTAssertEqual(
+            TabbedMeridianWidgetConfig.minutesUntilArrivalInWidget(
+                train2,
+                at: fetchedAt.addingTimeInterval(60),
+                fetchedAt: fetchedAt
+            ),
+            1
+        )
+        XCTAssertEqual(
+            TabbedMeridianWidgetConfig.minutesUntilArrivalInWidget(
+                train2,
+                at: fetchedAt.addingTimeInterval(120),
+                fetchedAt: fetchedAt
+            ),
+            0
+        )
+
+        // 5. Peer widget sync reload enforces cooldown fuse so cross-widget notifications never ping-pong loop.
+        XCTAssertTrue(
+            SharedStore.notifyPeerWidgetIfEligible(
+                kind: TabbedMeridianWidgetConfig.widgetKind,
+                minInterval: 20,
+                now: fetchedAt,
+                in: defaults
+            )
+        )
+        XCTAssertFalse(
+            SharedStore.notifyPeerWidgetIfEligible(
+                kind: TabbedMeridianWidgetConfig.singleStationWidgetKind,
+                minInterval: 20,
+                now: fetchedAt.addingTimeInterval(5),
+                in: defaults
+            )
+        )
+        XCTAssertTrue(
+            SharedStore.notifyPeerWidgetIfEligible(
+                kind: TabbedMeridianWidgetConfig.singleStationWidgetKind,
+                minInterval: 20,
+                now: fetchedAt.addingTimeInterval(25),
+                in: defaults
+            )
+        )
+    }
 }
 
 private final class MockURLProtocol: URLProtocol {

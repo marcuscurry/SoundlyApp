@@ -647,7 +647,7 @@ final class TripWatchStore {
             tripID: arrival.tripID ?? "",
             vehicleID: arrival.vehicleID ?? "",
             scheduledArrivalTimeMs: arrival.scheduledArrivalTimeMs,
-            predictedArrivalTimeMs: arrival.predictedArrivalTimeMs ?? 0,
+            predictedArrivalTimeMs: arrival.validObaBaselineArrivalTimeMs ?? arrival.predictedArrivalTimeMs ?? 0,
             expectedArrivalTimeMs: Int64(watch.arrivalDate.timeIntervalSince1970 * 1_000),
             promptedAtTimeMs: Int64(promptedAt.timeIntervalSince1970 * 1_000),
             isRealtimePredicted: arrival.isPredicted

@@ -2,8 +2,6 @@ import AppIntents
 import SwiftUI
 import WidgetKit
 
-private let multiStationTabSwitchCacheTTL: TimeInterval = 75
-
 struct MultiStationTransitWidget: Widget {
     let kind: String = TabbedMeridianWidgetConfig.widgetKind
 
@@ -115,15 +113,15 @@ struct TabbedMeridianTimelineProvider: AppIntentTimelineProvider {
         let stopIDs = Self.stopIDs(for: activeStation)
         if let cached = SharedStore.loadStationArrivalsCache(
             forStopIDs: stopIDs,
-            maxAge: multiStationTabSwitchCacheTTL,
+            maxAge: TabbedMeridianWidgetConfig.sharedFreshCacheTTL,
             in: defaults
         ) {
-            let sanitized = TransitAPI.sanitizedArrivals(cached.arrivals, method: method)
-            return Self.makeLoadedOrEmptyEntry(
+            return Self.makeEntryForSlice(
                 tabs: tabs,
                 activeStation: activeStation,
                 signature: signature,
-                arrivals: sanitized,
+                rawArrivals: cached.arrivals,
+                sliceDate: .now,
                 fetchedAt: cached.timestamp,
                 method: method,
                 trainStyle: trainStyle
@@ -186,7 +184,7 @@ struct TabbedMeridianTimelineProvider: AppIntentTimelineProvider {
         for station in tabs {
             if let fresh = SharedStore.loadStationArrivalsCache(
                 forStopIDs: Self.stopIDs(for: station),
-                maxAge: multiStationTabSwitchCacheTTL,
+                maxAge: TabbedMeridianWidgetConfig.sharedFreshCacheTTL,
                 in: defaults
             ) {
                 cachedByStationID[station.id] = fresh
@@ -197,6 +195,7 @@ struct TabbedMeridianTimelineProvider: AppIntentTimelineProvider {
 
         // Pre-warm all stale tabs together using deduplicated stopIDs so subsequent tab taps hit UserDefaults instantly.
         var activeFetchError: Error?
+        var didRefreshSingleWidgetStationFromNetwork = false
         if !staleStations.isEmpty {
             let uniqueStopIDs = Array(Set(staleStations.flatMap(Self.stopIDs(for:))))
             let stopResults = await fetchArrivalsByStop(stopIDs: uniqueStopIDs)
@@ -227,6 +226,7 @@ struct TabbedMeridianTimelineProvider: AppIntentTimelineProvider {
                     SharedStore.saveStationArrivalsCache(
                         stopIDs: stationStops,
                         arrivals: sorted,
+                        preserveExistingAlerts: true,
                         timestamp: fetchedTimestamp,
                         in: defaults
                     )
@@ -236,23 +236,42 @@ struct TabbedMeridianTimelineProvider: AppIntentTimelineProvider {
                         alerts: [],
                         timestamp: fetchedTimestamp
                     )
+                    if TabbedMeridianWidgetConfig.matchesSingleWidgetStation(station, in: defaults) {
+                        didRefreshSingleWidgetStationFromNetwork = true
+                    }
                 }
             }
         }
 
+        if didRefreshSingleWidgetStationFromNetwork {
+            SharedStore.notifyPeerWidgetIfEligible(
+                kind: TabbedMeridianWidgetConfig.singleStationWidgetKind,
+                in: defaults
+            )
+        }
+
         if let activeSnapshot = cachedByStationID[activeStation.id] {
-            let sanitized = TransitAPI.sanitizedArrivals(activeSnapshot.arrivals, method: activeMethod)
-            let entry = Self.makeLoadedOrEmptyEntry(
+            let initialEntry = Self.makeEntryForSlice(
                 tabs: tabs,
                 activeStation: activeStation,
                 signature: signature,
-                arrivals: sanitized,
+                rawArrivals: activeSnapshot.arrivals,
+                sliceDate: .now,
                 fetchedAt: activeSnapshot.timestamp,
                 method: activeMethod,
                 trainStyle: trainStyle
             )
-            let interval = entry.state == .closed ? widgetNeedsSelectionRefreshInterval : widgetLoadedRefreshInterval
-            return Self.timeline(from: entry, refreshInterval: interval)
+            let interval = initialEntry.state == .closed ? widgetNeedsSelectionRefreshInterval : widgetLoadedRefreshInterval
+            return Self.arrivalsTimeline(
+                tabs: tabs,
+                activeStation: activeStation,
+                signature: signature,
+                rawArrivals: activeSnapshot.arrivals,
+                fetchedAt: activeSnapshot.timestamp,
+                method: activeMethod,
+                trainStyle: trainStyle,
+                refreshInterval: interval
+            )
         }
 
         // Fallback to recent cache before showing an error state on transient network blips / slow cold starts.
@@ -261,17 +280,16 @@ struct TabbedMeridianTimelineProvider: AppIntentTimelineProvider {
             maxAge: widgetStaleCacheFallbackMaxAge,
             in: defaults
         ) {
-            let sanitized = TransitAPI.sanitizedArrivals(recentFallback.arrivals, method: activeMethod)
-            let entry = Self.makeLoadedOrEmptyEntry(
+            return Self.arrivalsTimeline(
                 tabs: tabs,
                 activeStation: activeStation,
                 signature: signature,
-                arrivals: sanitized,
+                rawArrivals: recentFallback.arrivals,
                 fetchedAt: recentFallback.timestamp,
                 method: activeMethod,
-                trainStyle: trainStyle
+                trainStyle: trainStyle,
+                refreshInterval: widgetErrorRefreshInterval
             )
-            return Self.timeline(from: entry, refreshInterval: widgetErrorRefreshInterval)
         }
 
         let errorEntry = TabbedMeridianWidgetEntry(
@@ -301,49 +319,82 @@ struct TabbedMeridianTimelineProvider: AppIntentTimelineProvider {
         await fetchWidgetArrivalsByStop(api: api, stopIDs: stopIDs, method: .allRail)
     }
 
-    private static func makeLoadedOrEmptyEntry(
+    private static func makeEntryForSlice(
         tabs: [TransitStationPair],
         activeStation: TransitStationPair,
         signature: String,
-        arrivals: [Arrival],
+        rawArrivals: [Arrival],
+        sliceDate: Date,
         fetchedAt: Date,
         method: TransitMethod,
         trainStyle: WidgetTrainStyle
     ) -> TabbedMeridianWidgetEntry {
-        let showClosed = arrivals.isEmpty && method.isCurrentlyClosedForNight
-        return TabbedMeridianWidgetEntry(
-            date: .now,
+        let sliceArrivals = TabbedMeridianWidgetConfig.visibleArrivalsForSlice(
+            from: rawArrivals,
+            method: method,
+            sliceDate: sliceDate,
             fetchedAt: fetchedAt,
-            state: showClosed ? .closed : (arrivals.isEmpty ? .empty : .loaded),
+            perDirectionLimit: visibleWidgetArrivalLimit
+        )
+        let showClosed = sliceArrivals.isEmpty && method.isCurrentlyClosedForNight(at: sliceDate)
+        return TabbedMeridianWidgetEntry(
+            date: sliceDate,
+            fetchedAt: fetchedAt,
+            state: showClosed ? .closed : (sliceArrivals.isEmpty ? .empty : .loaded),
             tabs: tabs,
             activeStation: activeStation,
             configurationSignature: signature,
-            arrivals: visibleArrivalsByDirection(from: arrivals),
+            arrivals: sliceArrivals,
             selectedMethod: method,
             trainStyle: trainStyle,
             message: showClosed
                 ? "Service closed for the night. Resumes at \(method.serviceResumeTimeText)."
-                : (arrivals.isEmpty ? "No matching trains in the next hour." : nil)
+                : (sliceArrivals.isEmpty ? "No matching trains in the next hour." : nil)
         )
     }
 
-    private static func visibleArrivalsByDirection(from arrivals: [Arrival]) -> [Arrival] {
-        let primary = arrivals.filter { $0.routeDirection == .primary }.prefix(visibleWidgetArrivalLimit)
-        let secondary = arrivals.filter { $0.routeDirection == .secondary }.prefix(visibleWidgetArrivalLimit)
-        let unknown = arrivals.filter { $0.routeDirection == .unknown }.prefix(visibleWidgetArrivalLimit)
-        return (Array(primary) + Array(secondary) + Array(unknown))
-            .sorted { $0.effectiveArrivalDate < $1.effectiveArrivalDate }
+    private static func arrivalsTimeline(
+        tabs: [TransitStationPair],
+        activeStation: TransitStationPair,
+        signature: String,
+        rawArrivals: [Arrival],
+        fetchedAt: Date,
+        method: TransitMethod,
+        trainStyle: WidgetTrainStyle,
+        refreshInterval: TimeInterval
+    ) -> Timeline<TabbedMeridianWidgetEntry> {
+        let startDate = Date.now
+        let sliceDates = TabbedMeridianWidgetConfig.alignedTimelineDates(
+            from: startDate,
+            refreshInterval: refreshInterval
+        )
+        let entries = sliceDates.map { sliceDate in
+            makeEntryForSlice(
+                tabs: tabs,
+                activeStation: activeStation,
+                signature: signature,
+                rawArrivals: rawArrivals,
+                sliceDate: sliceDate,
+                fetchedAt: fetchedAt,
+                method: method,
+                trainStyle: trainStyle
+            )
+        }
+        return Timeline(entries: entries, policy: .after(startDate.addingTimeInterval(refreshInterval)))
     }
 
     private static func timeline(
         from entry: TabbedMeridianWidgetEntry,
         refreshInterval: TimeInterval
     ) -> Timeline<TabbedMeridianWidgetEntry> {
-        let startDate = Date()
-        let entryCount = max(1, Int(refreshInterval / 60))
-        let entries = (0..<entryCount).map { offset in
+        let startDate = Date.now
+        let sliceDates = TabbedMeridianWidgetConfig.alignedTimelineDates(
+            from: startDate,
+            refreshInterval: refreshInterval
+        )
+        let entries = sliceDates.map { sliceDate in
             TabbedMeridianWidgetEntry(
-                date: startDate.addingTimeInterval(TimeInterval(offset) * 60),
+                date: sliceDate,
                 fetchedAt: entry.fetchedAt,
                 state: entry.state,
                 tabs: entry.tabs,
@@ -553,7 +604,8 @@ struct TabbedMeridianWidgetEntryView: View {
                     fallbackDestination: "Toward Lynnwood · next hr",
                     entryDate: entry.date,
                     alignment: .leading,
-                    isCompactMedium: true
+                    isCompactMedium: true,
+                    fetchedAt: entry.fetchedAt
                 )
 
                 StationAccurateMeridianView(
@@ -564,7 +616,8 @@ struct TabbedMeridianWidgetEntryView: View {
                     entryDate: entry.date,
                     isSmall: false,
                     styleMode: .live,
-                    isCompactMedium: true
+                    isCompactMedium: true,
+                    fetchedAt: entry.fetchedAt
                 )
                 .frame(width: 42, height: 84)
 
@@ -574,7 +627,8 @@ struct TabbedMeridianWidgetEntryView: View {
                     fallbackDestination: "\(entry.selectedMethod.secondaryDirectionTitle) · next hr",
                     entryDate: entry.date,
                     alignment: .trailing,
-                    isCompactMedium: true
+                    isCompactMedium: true,
+                    fetchedAt: entry.fetchedAt
                 )
             }
 

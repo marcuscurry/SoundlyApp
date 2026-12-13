@@ -16,6 +16,7 @@ enum SharedStore {
     nonisolated static let latestStationArrivalsCacheKey = "latestStationArrivalsCache_v1"
     nonisolated static let multiStationArrivalsCacheKey = "multiStationArrivalsCache_v1"
     nonisolated static let tabbedMeridianActiveMapKey = "tabbedMeridianActiveBySignature_v1"
+    nonisolated static let lastPeerWidgetSyncReloadAtKey = "lastPeerWidgetSyncReloadAt_v1"
     nonisolated private static let maxMultiStationCacheEntries = 8
 
     // MARK: - Tier 1: Account-Owned Domain Data Keys (Strictly Scoped per UID)
@@ -281,6 +282,7 @@ enum SharedStore {
                 latestStationArrivalsCacheKey,
                 multiStationArrivalsCacheKey,
                 tabbedMeridianActiveMapKey,
+                lastPeerWidgetSyncReloadAtKey,
                 profileAvatarBase64Key,
                 persistedWatchedTrainSnapshotKey,
                 promptedWatchedTrainIDsKey,
@@ -414,26 +416,44 @@ enum SharedStore {
         stopIDs: [String],
         arrivals: [Arrival],
         alerts: [TransitAlert] = [],
+        preserveExistingAlerts: Bool = false,
         timestamp: Date = .now,
         in defaults: UserDefaults = SharedStore.defaults
     ) {
         let stopKey = stationCacheStopKey(forStopIDs: stopIDs)
         guard !stopKey.isEmpty else { return }
-        let payload = SharedStationArrivalsCache(
-            stopKey: stopKey,
-            arrivals: arrivals,
-            alerts: alerts,
-            timestamp: timestamp
-        )
-        if let encoded = try? JSONEncoder().encode(payload) {
-            defaults.set(encoded, forKey: latestStationArrivalsCacheKey)
-        }
 
         var map: [String: SharedStationArrivalsCache] = [:]
         if let existingData = defaults.data(forKey: multiStationArrivalsCacheKey),
            let existingMap = try? JSONDecoder().decode([String: SharedStationArrivalsCache].self, from: existingData) {
             map = existingMap
         }
+
+        let effectiveAlerts: [TransitAlert]
+        if preserveExistingAlerts && alerts.isEmpty {
+            if let existing = map[stopKey], !existing.alerts.isEmpty {
+                effectiveAlerts = existing.alerts.filter { $0.isActive(at: timestamp) }
+            } else if let latestData = defaults.data(forKey: latestStationArrivalsCacheKey),
+                      let latest = try? JSONDecoder().decode(SharedStationArrivalsCache.self, from: latestData),
+                      latest.stopKey == stopKey {
+                effectiveAlerts = latest.alerts.filter { $0.isActive(at: timestamp) }
+            } else {
+                effectiveAlerts = alerts
+            }
+        } else {
+            effectiveAlerts = alerts
+        }
+
+        let payload = SharedStationArrivalsCache(
+            stopKey: stopKey,
+            arrivals: arrivals,
+            alerts: effectiveAlerts,
+            timestamp: timestamp
+        )
+        if let encoded = try? JSONEncoder().encode(payload) {
+            defaults.set(encoded, forKey: latestStationArrivalsCacheKey)
+        }
+
         map[stopKey] = payload
 
         if map.count > maxMultiStationCacheEntries {
@@ -480,7 +500,11 @@ enum SharedStore {
             return nil
         }
 
-        let futureArrivals = decoded.arrivals.filter { $0.shouldDisplayOnArrivalBoard(at: now) }
+        let nowMs = Int64(now.timeIntervalSince1970 * 1_000)
+        let futureArrivals = decoded.arrivals.filter {
+            $0.shouldDisplayOnArrivalBoard(at: now)
+                || nowMs <= max($0.effectiveDepartureTimeMs, $0.effectiveArrivalTimeMs + 15_000)
+        }
         let activeAlerts = decoded.alerts.filter { $0.isActive(at: now) }
         return SharedStationArrivalsCache(
             stopKey: decoded.stopKey,
@@ -514,6 +538,7 @@ enum SharedStore {
             latestStationArrivalsCacheKey,
             multiStationArrivalsCacheKey,
             tabbedMeridianActiveMapKey,
+            lastPeerWidgetSyncReloadAtKey,
             profileAvatarBase64Key,
         ]
         for key in keysToRemove {
@@ -555,5 +580,26 @@ enum SharedStore {
         WidgetCenter.shared.reloadTimelines(ofKind: TabbedMeridianWidgetConfig.singleStationWidgetKind)
         WidgetCenter.shared.reloadTimelines(ofKind: TabbedMeridianWidgetConfig.widgetKind)
         #endif
+    }
+
+    /// Coalesced cross-widget sync notification with a hard cooldown fuse so peer widget timelines stay
+    /// locked onto the same freshly fetched `SharedStationArrivalsCache` without ever ping-pong looping.
+    @discardableResult
+    nonisolated static func notifyPeerWidgetIfEligible(
+        kind: String,
+        minInterval: TimeInterval = 20,
+        now: Date = .now,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) -> Bool {
+        let lastEpoch = defaults.double(forKey: lastPeerWidgetSyncReloadAtKey)
+        let nowEpoch = now.timeIntervalSince1970
+        if lastEpoch > 0 && (nowEpoch - lastEpoch) < minInterval {
+            return false
+        }
+        defaults.set(nowEpoch, forKey: lastPeerWidgetSyncReloadAtKey)
+        #if canImport(WidgetKit)
+        WidgetCenter.shared.reloadTimelines(ofKind: kind)
+        #endif
+        return true
     }
 }
