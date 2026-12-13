@@ -1,5 +1,27 @@
-# Environment
+# Environment & Secrets
 .env
+.env.*
+!.env.prod
+!.env.example
+*.local
+.secret.local
+.runtimeconfig.json
+
+# Keys, Certificates & Provisioning Profiles
+*.p8
+*.p12
+*.pem
+*.key
+*.cer
+*.certSigningRequest
+*.mobileprovision
+
+# Cloud / Firebase Service Accounts & OAuth Secrets
+*service-account*.json
+*service_account*.json
+*credentials*.json
+client_secret*.json
+firebase-adminsdk*.json
 
 # Python
 __pycache__/
@@ -8,6 +30,7 @@ __pycache__/
 .Python
 venv/
 .venv/
+.vSoundly/
 soundly_venv/
 functions/venv
 env/
