@@ -16,11 +16,17 @@ struct SoundlyApp: App {
     @State private var subscriptionManager: SubscriptionManager
 
     init() {
-        FirebaseApp.configure()
+        let isRunningUnitTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        if !isRunningUnitTests {
+            FirebaseApp.configure()
+        }
         CommuteAlertService.registerBackgroundTask()
+        if !isRunningUnitTests {
+            Task { @MainActor in SeattleTransitMapCanvas.prewarm() }
+        }
         _authManager = State(initialValue: AuthManager())
         _profileSync = State(initialValue: UserProfileSyncService())
-        _subscriptionManager = State(initialValue: SubscriptionManager())
+        _subscriptionManager = State(initialValue: SubscriptionManager(startStoreKitListeners: !isRunningUnitTests))
     }
 
     var body: some Scene {
@@ -55,7 +61,9 @@ struct SoundlyApp: App {
                             await CommuteAlertService.runDelayCheck()
                         }
                         Task {
-                            await subscriptionManager.refreshEntitlements()
+                            if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+                                await subscriptionManager.refreshEntitlements()
+                            }
                             if let activeUser = authManager.currentUser {
                                 await profileSync.flushPendingAvatarIfNeeded(for: activeUser)
                             }

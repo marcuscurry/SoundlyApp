@@ -261,6 +261,13 @@ struct ContentView: View {
             }
             .tag(AppTab.favorites)
         }
+        .background(alignment: .topLeading) {
+            // Invisible; pre-caches map tiles along the Link corridor for the Saved Routes map.
+            MapTileWarmer()
+                .frame(width: 390, height: 780)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .preferredColorScheme(
             ProAccessRules.effectiveAppTheme(appThemeRawValue, isPro: subscriptionManager.isPro).colorScheme
         )

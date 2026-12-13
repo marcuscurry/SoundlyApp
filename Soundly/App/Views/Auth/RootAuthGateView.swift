@@ -7,6 +7,8 @@ struct RootAuthGateView: View {
     private var tipStore = OnboardingTipStore.shared
     @AppStorage(SharedStore.appThemeKey, store: SharedStore.defaults) private var appThemeRawValue = AppTheme.system.rawValue
     @State private var deferredProWelcomeAfterPaywall = false
+    @State private var isLaunchOverlayVisible = true
+    @State private var launchStartedAt = Date()
 
     var body: some View {
         @Bindable var bindableSub = subscriptionManager
@@ -41,6 +43,14 @@ struct RootAuthGateView: View {
                     }
             }
         }
+        .overlay {
+            if isLaunchOverlayVisible {
+                SoundlyLaunchView()
+                    .transition(.opacity)
+                    .zIndex(10)
+            }
+        }
+        .task { await dismissLaunchOverlayWhenReady() }
         .scrollIndicators(.hidden)
         .animation(.smooth(duration: 0.25), value: authManager.isAuthenticated)
         .preferredColorScheme(
@@ -101,16 +111,27 @@ struct RootAuthGateView: View {
         }
     }
 
-    private var authSplashView: some View {
-        VStack(spacing: 16) {
-            Text("SOUNDLY")
-                .font(.system(size: 26, weight: .heavy))
-                .tracking(6)
-                .foregroundStyle(.primary)
-            ProgressView()
-                .controlSize(.small)
+    /// Keeps the branded gradient up until auth has resolved and (for signed-in users) profile data has
+    /// hydrated, with a minimum display time to avoid a flash and a hard cap so we never get stuck.
+    private func dismissLaunchOverlayWhenReady() async {
+        let minimum: TimeInterval = 0.7
+        let maximum: TimeInterval = 4.0
+        while !Task.isCancelled {
+            let elapsed = Date().timeIntervalSince(launchStartedAt)
+            let authResolved: Bool = {
+                if case .initializing = authManager.sessionState { return false }
+                return true
+            }()
+            let dataReady = !authManager.isAuthenticated || profileSync.isHydratedForActiveUser
+            if elapsed >= maximum || (elapsed >= minimum && authResolved && dataReady) { break }
+            try? await Task.sleep(for: .milliseconds(80))
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(.systemGroupedBackground))
+        // One extra beat so ContentView's first frame is on screen before the fade.
+        try? await Task.sleep(for: .milliseconds(250))
+        withAnimation(.easeOut(duration: 0.35)) { isLaunchOverlayVisible = false }
+    }
+
+    private var authSplashView: some View {
+        SoundlyLaunchView()
     }
 }

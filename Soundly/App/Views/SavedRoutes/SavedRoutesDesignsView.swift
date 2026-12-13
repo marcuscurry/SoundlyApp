@@ -33,6 +33,11 @@ struct SavedRoutesMapCarouselDesign: View {
     let context: SavedRoutesSharedContext
 
     @State private var isMapMode = false
+    /// The map is created a beat after the tab appears (it sits under the list's material anyway),
+    /// so the first switch from Home paints the list instantly instead of waiting on MapKit setup.
+    @State private var isMapMounted = false
+    @State private var recenterTrigger = 0
+    @State private var needsRecenter = false
     @State private var focusedCarouselID: String?
     @State private var programmaticScrollSequence: UInt64 = 0
     @State private var previousActiveRouteIDs: [String] = []
@@ -60,23 +65,43 @@ struct SavedRoutesMapCarouselDesign: View {
 
     var body: some View {
         ZStack {
-            SeattleTransitMapCanvas(
+            if isMapMounted {
+                SeattleTransitMapCanvas(
                 route: activeRoute,
                 bottomSafePadding: isMapMode ? 215 : 0,
                 topSafePadding: 64,
-                isInteractive: isMapMode
+                isInteractive: isMapMode,
+                recenterTrigger: recenterTrigger,
+                onNeedsRecenterChange: { needsRecenter = $0 }
             )
             .ignoresSafeArea()
+            .transition(.opacity)
+            } else {
+                Color(.systemBackground).ignoresSafeArea()
+            }
 
             if isMapMode {
                 mapCarouselOverlay
-                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .bottom)))
+                    .transition(
+                        .asymmetric(
+                            insertion: .opacity.combined(with: .move(edge: .bottom)),
+                            removal: .opacity.combined(with: .move(edge: .bottom))
+                        )
+                    )
+                    .zIndex(1)
             } else {
                 cleanListOverlay
                     .transition(.opacity)
+                    .zIndex(1)
             }
         }
-        .animation(.spring(response: 0.36, dampingFraction: 0.86), value: isMapMode)
+        .animation(.smooth(duration: 0.38), value: isMapMode)
+        .task {
+            guard !isMapMounted else { return }
+            // Wait for the tab-switch transition to finish before paying for MapKit setup.
+            try? await Task.sleep(for: .milliseconds(350))
+            withAnimation(.easeOut(duration: 0.2)) { isMapMounted = true }
+        }
         .onAppear {
             let ids = context.activeRoutes.map(\.id)
             previousActiveRouteIDs = ids
@@ -308,6 +333,22 @@ struct SavedRoutesMapCarouselDesign: View {
                 }
                 #endif
 
+                if needsRecenter {
+                    Button {
+                        HapticFeedback.playImpact(style: .light)
+                        recenterTrigger &+= 1
+                    } label: {
+                        Image(systemName: "location.viewfinder")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 36, height: 36)
+                            .liquidGlassCircle(interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Re-center on route")
+                    .transition(.scale.combined(with: .opacity))
+                }
+
                 Button {
                     Task { await context.onRefresh() }
                 } label: {
@@ -320,6 +361,7 @@ struct SavedRoutesMapCarouselDesign: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Refresh route estimates")
             }
+            .animation(.smooth(duration: 0.25), value: needsRecenter)
             .padding(.horizontal, 16)
             .padding(.top, 6)
 

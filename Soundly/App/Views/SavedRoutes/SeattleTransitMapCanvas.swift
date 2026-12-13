@@ -15,7 +15,15 @@ struct SeattleTransitMapCanvas: View {
     var bottomSafePadding: CGFloat = 0
     var topSafePadding: CGFloat = 0
     var isInteractive: Bool = true
+    /// Increment to request an animated re-center on the route (driven by an external button).
+    var recenterTrigger: Int = 0
+    /// Reports whether the user has moved far enough from the route for a re-center to be useful.
+    var onNeedsRecenterChange: ((Bool) -> Void)?
 
+    /// How far (pts) to let the map's legal/logo area sit below `bottomSafePadding`, so the
+    /// Apple Maps logo hugs the bottom instead of floating above the card carousel.
+    private static let logoDrop: CGFloat = 80
+    private var mapBottomPadding: CGFloat { max(0, bottomSafePadding - Self.logoDrop) }
     @Environment(\.colorScheme) private var colorScheme
 
     private static let defaultSeattleRegion = MKCoordinateRegion(
@@ -29,6 +37,17 @@ struct SeattleTransitMapCanvas: View {
     )
 
     @State private var cameraPosition: MapCameraPosition = .region(defaultSeattleRegion)
+    @State private var visibleRegion: MKCoordinateRegion?
+
+    /// True when the user has panned/zoomed far enough from the framed route that a recenter is useful.
+    private var shouldShowRecenter: Bool {
+        guard isInteractive, route != nil, let visible = visibleRegion else { return false }
+        let target = targetRegion()
+        let dLat = abs(visible.center.latitude - target.center.latitude) / max(visible.span.latitudeDelta, 1e-6)
+        let dLon = abs(visible.center.longitude - target.center.longitude) / max(visible.span.longitudeDelta, 1e-6)
+        let zoomRatio = visible.span.latitudeDelta / max(target.span.latitudeDelta, 1e-6)
+        return dLat > 0.3 || dLon > 0.3 || zoomRatio > 2.2 || zoomRatio < 0.45
+    }
 
     // Precomputed smoothed full-system tracks for subtle network context
     private static let smoothedLine1Spine: [CLLocationCoordinate2D] = buildCorridorSpline(
@@ -67,7 +86,32 @@ struct SeattleTransitMapCanvas: View {
 
     private var activeSmoothedRouteCoordinates: [CLLocationCoordinate2D] {
         guard canonicalStationsSlice.count >= 2 else { return [] }
-        return Self.buildCorridorSpline(stations: canonicalStationsSlice)
+        return Self.cachedSpline(stations: canonicalStationsSlice)
+    }
+
+    private static let splineCache = SplineCache()
+
+    private final class SplineCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: [String: [CLLocationCoordinate2D]] = [:]
+        func value(for key: String, build: () -> [CLLocationCoordinate2D]) -> [CLLocationCoordinate2D] {
+            lock.lock(); defer { lock.unlock() }
+            if let hit = storage[key] { return hit }
+            let built = build()
+            storage[key] = built
+            return built
+        }
+    }
+
+    private static func cachedSpline(stations: [TransitStationPair]) -> [CLLocationCoordinate2D] {
+        let key = stations.map(\.id).joined(separator: "|")
+        return splineCache.value(for: key) { buildCorridorSpline(stations: stations) }
+    }
+
+    /// Call at launch (off the main thread) so the first visit to the map tab doesn't compute splines.
+    static func prewarm() {
+        _ = smoothedLine1Spine
+        _ = smoothedLine2Spine
     }
 
     private var intermediateStations: [TransitStationPair] {
@@ -167,8 +211,8 @@ struct SeattleTransitMapCanvas: View {
             position: $cameraPosition,
             bounds: MapCameraBounds(
                 centerCoordinateBounds: Self.greaterSeattleBounds,
-                minimumDistance: 1_800,
-                maximumDistance: 95_000
+                minimumDistance: 2_000,
+                maximumDistance: 180_000
             ),
             interactionModes: isInteractive ? .all : []
         ) {
@@ -263,7 +307,7 @@ struct SeattleTransitMapCanvas: View {
         }
         .mapStyle(
             .standard(
-                elevation: .realistic,
+                elevation: .flat,
                 emphasis: .muted,
                 pointsOfInterest: .excludingAll,
                 showsTraffic: false
@@ -273,7 +317,19 @@ struct SeattleTransitMapCanvas: View {
             // Keep map canvas clean without cluttered default floating compass/pitch buttons
         }
         .safeAreaPadding(.top, topSafePadding)
-        .safeAreaPadding(.bottom, bottomSafePadding)
+        .safeAreaPadding(.bottom, mapBottomPadding)
+        // Apply padding instantly (no layout animation) and let only the camera animate,
+        // so entering/leaving map mode doesn't double-animate the map.
+        .transaction(value: bottomSafePadding) { $0.animation = nil }
+        .onMapCameraChange(frequency: .onEnd) { context in
+            visibleRegion = context.region
+        }
+        .onChange(of: shouldShowRecenter) { _, newValue in
+            onNeedsRecenterChange?(newValue)
+        }
+        .onChange(of: recenterTrigger) {
+            updateCamera(animated: true)
+        }
         .onAppear {
             updateCamera(animated: false)
         }
@@ -286,6 +342,17 @@ struct SeattleTransitMapCanvas: View {
     }
 
     private func updateCamera(animated: Bool) {
+        let region = targetRegion()
+        if animated {
+            withAnimation(.smooth(duration: 0.5)) {
+                cameraPosition = .region(region)
+            }
+        } else {
+            cameraPosition = .region(region)
+        }
+    }
+
+    private func targetRegion() -> MKCoordinateRegion {
         let coords = activeSmoothedRouteCoordinates.isEmpty
             ? [originStation?.location?.coordinate, destinationStation?.location?.coordinate].compactMap { $0 }
             : activeSmoothedRouteCoordinates
@@ -302,9 +369,11 @@ struct SeattleTransitMapCanvas: View {
             let latSpan = max((maxLat - minLat) * 1.48, 0.032)
             let lonSpan = max((maxLon - minLon) * 1.55, 0.038)
 
-            // Extra slight upward breathing room for endpoint callout pills anchored above pins
+            // Extra slight upward breathing room for endpoint callout pills anchored above pins.
+            // Compensate for the reduced bottom padding (logo drop) so the route stays framed above the cards.
+            let logoCompensation = bottomSafePadding > 0 ? latSpan * 0.07 : 0
             let center = CLLocationCoordinate2D(
-                latitude: (minLat + maxLat) / 2.0 + latSpan * 0.05,
+                latitude: (minLat + maxLat) / 2.0 + latSpan * 0.05 - logoCompensation,
                 longitude: (minLon + maxLon) / 2.0
             )
             targetRegion = MKCoordinateRegion(
@@ -319,14 +388,7 @@ struct SeattleTransitMapCanvas: View {
         } else {
             targetRegion = Self.defaultSeattleRegion
         }
-
-        if animated {
-            withAnimation(.spring(response: 0.52, dampingFraction: 0.86)) {
-                cameraPosition = .region(targetRegion)
-            }
-        } else {
-            cameraPosition = .region(targetRegion)
-        }
+        return targetRegion
     }
 
     static func lineColor(for method: TransitMethod) -> Color {

@@ -134,6 +134,10 @@ final class AuthManager {
             return
         }
 
+        // Firebase restores the persisted user synchronously; resolve the session immediately so
+        // returning users skip the "initializing" splash and land directly in the app.
+        applyFirebaseUser(Auth.auth().currentUser)
+
         authStateHandle = Auth.auth().addStateDidChangeListener { [weak self] _, firebaseUser in
             Task { @MainActor [weak self] in
                 guard let self else { return }
