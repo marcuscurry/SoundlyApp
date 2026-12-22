@@ -25,6 +25,7 @@ final class SoundlyUITests: XCTestCase {
     @MainActor
     func testAuthGateSmokeFlow() throws {
         let app = XCUIApplication()
+        app.launchArguments.append("-SoundlyForceAuthGate")
         app.launch()
 
         XCTAssertTrue(app.staticTexts["SOUNDLY"].waitForExistence(timeout: 10))
@@ -32,6 +33,7 @@ final class SoundlyUITests: XCTestCase {
         XCTAssertTrue(app.secureTextFields["Password"].exists)
         XCTAssertTrue(app.buttons["Continue with Apple"].exists)
         XCTAssertTrue(app.buttons["Continue with Google"].exists)
+        XCTAssertTrue(app.buttons["Continue without Account"].exists)
         XCTAssertTrue(app.buttons["Forgot password?"].exists)
 
         // Toggle to Create Account mode and confirm sign-up fields appear.

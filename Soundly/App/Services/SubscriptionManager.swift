@@ -19,6 +19,7 @@ final class SubscriptionManager {
     private(set) var introOfferEligibilityByProductID: [String: Bool] = [:]
     private(set) var storeKitPlan: ProPlanKind = .free
     private(set) var hasActiveAutoRenewingSubscription = false
+    private(set) var hasEntitlementLinkedToAnotherAccount = false
     private(set) var isInBillingRetry = false
     private(set) var gracePeriodExpirationDate: Date?
     private(set) var expirationDate: Date?
@@ -285,6 +286,8 @@ final class SubscriptionManager {
                 HapticFeedback.playNotification(type: .success)
                 AppAnalytics.logProRestored(plan: storeKitPlan.rawValue)
                 statusMessage = "Restored \(storeKitPlan.displayName)."
+            } else if hasEntitlementLinkedToAnotherAccount {
+                errorMessage = "This Apple Account's Soundly Pro plan is linked to another Soundly account. Sign in to that account to access Pro."
             } else {
                 errorMessage = "No active Soundly Pro purchases were found for this Apple Account."
             }
@@ -295,14 +298,17 @@ final class SubscriptionManager {
 
     func setActiveUser(uid: String?) {
         let trimmed = uid?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
-        guard activeFirebaseUID != normalized else { return }
-        activeFirebaseUID = normalized
+        let isGuestScope = (trimmed == SharedStore.guestSessionUID)
+        let normalizedFirebaseUID = (trimmed?.isEmpty == false && !isGuestScope) ? trimmed : nil
+        let hasActiveLocalSession = (trimmed?.isEmpty == false) || SharedStore.hasActiveSignedInUser(in: defaults)
 
-        if normalized == nil {
+        let firebaseUIDChanged = activeFirebaseUID != normalizedFirebaseUID
+        activeFirebaseUID = normalizedFirebaseUID
+
+        if !hasActiveLocalSession {
             defaults.removeObject(forKey: SharedStore.isProUnlockedKey)
             handleEffectiveEntitlementChange()
-        } else {
+        } else if firebaseUIDChanged || isGuestScope {
             Task { [weak self] in
                 await self?.refreshEntitlements()
             }
@@ -313,6 +319,7 @@ final class SubscriptionManager {
         var hasLifetime = false
         var bestSubscriptionPlan: ProPlanKind = .free
         var latestExpiration: Date?
+        var sawOtherAccountEntitlement = false
         let now = Date()
         let expectedAccountToken = ProAccessRules.appAccountToken(forFirebaseUID: activeFirebaseUID)
 
@@ -321,10 +328,23 @@ final class SubscriptionManager {
             guard transaction.revocationDate == nil else { continue }
             guard let knownProduct = SoundlyProProductID(rawValue: transaction.productID) else { continue }
 
-            // Prevent cross-account entitlement leakage when a purchase was explicitly tagged to another UID.
-            if let txToken = transaction.appAccountToken,
-               let expectedAccountToken,
-               txToken != expectedAccountToken {
+            let isActiveTransaction: Bool = {
+                switch knownProduct {
+                case .lifetime:
+                    return true
+                case .annual, .monthly:
+                    if let exp = transaction.expirationDate, exp <= now { return false }
+                    return true
+                }
+            }()
+            guard isActiveTransaction else { continue }
+
+            guard evaluateOwnershipAndClaimIfEligible(
+                originalID: transaction.originalID,
+                transactionToken: transaction.appAccountToken,
+                expectedAccountToken: expectedAccountToken
+            ) else {
+                sawOtherAccountEntitlement = true
                 continue
             }
 
@@ -332,13 +352,11 @@ final class SubscriptionManager {
             case .lifetime:
                 hasLifetime = true
             case .annual:
-                if let exp = transaction.expirationDate, exp <= now { continue }
                 bestSubscriptionPlan = .annual
                 if let exp = transaction.expirationDate, latestExpiration == nil || exp > latestExpiration! {
                     latestExpiration = exp
                 }
             case .monthly:
-                if let exp = transaction.expirationDate, exp <= now { continue }
                 if bestSubscriptionPlan != .annual {
                     bestSubscriptionPlan = .monthly
                 }
@@ -348,7 +366,8 @@ final class SubscriptionManager {
             }
         }
 
-        // Inspect subscription renewal state for billing retry / grace period banners and double-billing guard.
+        // Inspect subscription renewal state for billing retry / grace period banners and double-billing guard,
+        // scoped to subscriptions belonging to the current session.
         var autoRenewActive = false
         var billingRetry = false
         var graceExpiration: Date?
@@ -356,6 +375,14 @@ final class SubscriptionManager {
         if let subProduct = products.first(where: { $0.subscription != nil }),
            let statuses = try? await subProduct.subscription?.status {
             for status in statuses {
+                if case .verified(let statusTx) = status.transaction {
+                    let belongsToActive = evaluateOwnershipAndClaimIfEligible(
+                        originalID: statusTx.originalID,
+                        transactionToken: statusTx.appAccountToken,
+                        expectedAccountToken: expectedAccountToken
+                    )
+                    if !belongsToActive { continue }
+                }
                 if case .verified(let renewalInfo) = status.renewalInfo {
                     if renewalInfo.willAutoRenew && (status.state == .subscribed || status.state == .inGracePeriod) {
                         autoRenewActive = true
@@ -372,6 +399,7 @@ final class SubscriptionManager {
 
         let resolvedPlan: ProPlanKind = hasLifetime ? .lifetime : bestSubscriptionPlan
         storeKitPlan = resolvedPlan
+        hasEntitlementLinkedToAnotherAccount = !resolvedPlan.isPro && sawOtherAccountEntitlement
         expirationDate = hasLifetime ? nil : latestExpiration
         hasActiveAutoRenewingSubscription = autoRenewActive
         isInBillingRetry = billingRetry
@@ -384,6 +412,52 @@ final class SubscriptionManager {
         }
         handleEffectiveEntitlementChange()
         await refreshIntroOfferEligibility()
+    }
+
+    /// Evaluates whether a verified StoreKit transaction belongs to the current signed-in user or guest session,
+    /// binding untagged (Guest) purchases to the first signed-in Firebase UID that claims them.
+    nonisolated static func canAccessTransaction(
+        originalID: UInt64,
+        transactionToken: UUID?,
+        activeFirebaseUID: String?,
+        expectedAccountToken: UUID?,
+        in defaults: UserDefaults
+    ) -> Bool {
+        // 1. Purchase made while signed in (`appAccountToken` stamped on Apple receipt):
+        //    strictly belongs only to that matching Firebase UID (never leaks to other accounts or Guest Mode).
+        if let txToken = transactionToken {
+            guard let expectedAccountToken else { return false }
+            return txToken == expectedAccountToken
+        }
+
+        // 2. Purchase made while in Guest Mode (`appAccountToken == nil`):
+        //    stays accessible in Guest Mode until claimed by the first signed-in Soundly account,
+        //    after which only that claimed UID can access it (released if that account is deleted).
+        let normalizedUID = activeFirebaseUID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let activeUID = normalizedUID, !activeUID.isEmpty, activeUID != SharedStore.guestSessionUID {
+            let owner = SharedStore.claimOriginalTransactionIDIfUnclaimed(
+                originalID,
+                forUID: activeUID,
+                in: defaults
+            )
+            return owner == activeUID
+        } else {
+            return SharedStore.claimedOwnerUID(forOriginalTransactionID: originalID, in: defaults) == nil
+        }
+    }
+
+    private func evaluateOwnershipAndClaimIfEligible(
+        originalID: UInt64,
+        transactionToken: UUID?,
+        expectedAccountToken: UUID?
+    ) -> Bool {
+        Self.canAccessTransaction(
+            originalID: originalID,
+            transactionToken: transactionToken,
+            activeFirebaseUID: activeFirebaseUID,
+            expectedAccountToken: expectedAccountToken,
+            in: defaults
+        )
     }
 
     func refreshIntroOfferEligibility() async {

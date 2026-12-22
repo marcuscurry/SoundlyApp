@@ -5,7 +5,29 @@ import SwiftUI
 /// Invisible map that sweeps the Link corridor at a few zoom levels once per launch so MapKit
 /// fetches and caches tiles before the rider pans the Saved Routes map (avoids gray tiles / pop-in).
 /// Uses the same style as `SeattleTransitMapCanvas` so cached tiles are reused.
-struct MapTileWarmer: UIViewRepresentable {
+struct MapTileWarmer: View {
+    @State private var isReadyToMountMap = false
+
+    var body: some View {
+        Group {
+            if isReadyToMountMap {
+                MapTileWarmerRepresentable()
+            } else {
+                Color.clear
+            }
+        }
+        .task {
+            guard !isReadyToMountMap,
+                  ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+            // Defer MKMapView + VectorKit Metal setup until launch and initial interactions settle.
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled else { return }
+            isReadyToMountMap = true
+        }
+    }
+}
+
+private struct MapTileWarmerRepresentable: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> MKMapView {
@@ -45,7 +67,7 @@ struct MapTileWarmer: UIViewRepresentable {
 
             task = Task { [weak map] in
                 // Let launch and first screen finish first.
-                try? await Task.sleep(for: .seconds(4))
+                try? await Task.sleep(for: .seconds(1.5))
                 guard await Self.isNetworkSuitable() else { return }
 
                 // Coarse → fine so overview tiles land first.

@@ -57,13 +57,15 @@ struct TransitAPI {
         stopID: String,
         method: TransitMethod,
         minutesBefore: Int = 2,
-        minutesAfter: Int = 60
+        minutesAfter: Int = 60,
+        bypassCache: Bool = false
     ) async throws -> [Arrival] {
         let (arrivals, _) = try await fetchArrivalsAndAlerts(
             stopID: stopID,
             method: method,
             minutesBefore: minutesBefore,
-            minutesAfter: minutesAfter
+            minutesAfter: minutesAfter,
+            bypassCache: bypassCache
         )
         return arrivals
     }
@@ -72,13 +74,18 @@ struct TransitAPI {
         stopID: String,
         method: TransitMethod,
         minutesBefore: Int = 2,
-        minutesAfter: Int = 60
+        minutesAfter: Int = 60,
+        bypassCache: Bool = false
     ) async throws -> (arrivals: [Arrival], alerts: [TransitAlert]) {
         let url = try requestURL(
             for: stopID,
             minutesBefore: minutesBefore,
             minutesAfter: minutesAfter
         )
+        var request = URLRequest(url: url)
+        if bypassCache {
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+        }
         
         var lastError: Error?
         let retryDelayNs: UInt64 = 250_000_000 // 250ms
@@ -88,7 +95,7 @@ struct TransitAPI {
                 #if DEBUG
                 NSLog("🔗 Requesting URL (Attempt \(attempt)/\(maxAttempts)): %@", url.absoluteString)
                 #endif
-                let (data, response) = try await session.data(from: url)
+                let (data, response) = try await session.data(for: request)
                 guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode) else {
                     throw TransitAPIError.serviceUnavailable
                 }

@@ -22,9 +22,18 @@ struct SoundlyApp: App {
         }
         CommuteAlertService.registerBackgroundTask()
         if !isRunningUnitTests {
-            Task { @MainActor in SeattleTransitMapCanvas.prewarm() }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1.2))
+                SeattleTransitMapCanvas.prewarm()
+            }
         }
-        _authManager = State(initialValue: AuthManager())
+        _authManager = State(
+            initialValue: AuthManager(
+                launchArguments: isRunningUnitTests
+                    ? ["-SoundlyForceAuthGate"]
+                    : ProcessInfo.processInfo.arguments
+            )
+        )
         _profileSync = State(initialValue: UserProfileSyncService())
         _subscriptionManager = State(initialValue: SubscriptionManager(startStoreKitListeners: !isRunningUnitTests))
     }

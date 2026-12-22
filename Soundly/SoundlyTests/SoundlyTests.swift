@@ -9,6 +9,7 @@ import XCTest
 @testable import Soundly
 import CoreLocation
 import ImageIO
+import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
@@ -4133,6 +4134,413 @@ final class SoundlyTests: XCTestCase {
                 kind: TabbedMeridianWidgetConfig.singleStationWidgetKind,
                 minInterval: 20,
                 now: fetchedAt.addingTimeInterval(25),
+                in: defaults
+            )
+        )
+    }
+
+    func testTransitAPIBypassCacheSetsReloadIgnoringLocalCacheDataPolicy() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        var observedCachePolicies: [URLRequest.CachePolicy] = []
+
+        MockURLProtocol.requestHandler = { request in
+            observedCachePolicies.append(request.cachePolicy)
+            let response = HTTPURLResponse(
+                url: request.url ?? URL(string: "https://example.com/get_arrivals")!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: nil
+            )!
+            let data = #"{"data":{"entry":{"arrivalsAndDepartures":[]}}}"#.data(using: .utf8)!
+            return (response, data)
+        }
+        defer { MockURLProtocol.requestHandler = nil }
+
+        let api = TransitAPI(
+            session: session,
+            configuration: TransitAPI.Configuration(
+                proxyBaseURL: "https://example.com/get_arrivals",
+                directAPIKey: nil
+            )
+        )
+
+        _ = try await api.fetchArrivalsAndAlerts(stopID: "40_990003", method: .allRail)
+        _ = try await api.fetchArrivalsAndAlerts(stopID: "40_990003", method: .allRail, bypassCache: true)
+        _ = try await api.fetchArrivals(stopID: "40_990003", method: .allRail, bypassCache: true)
+
+        XCTAssertEqual(
+            observedCachePolicies,
+            [.useProtocolCachePolicy, .reloadIgnoringLocalCacheData, .reloadIgnoringLocalCacheData]
+        )
+    }
+
+    @MainActor
+    func testHomeTabLandingPagePullToRefreshTriggersCallback() async throws {
+        var pullRefreshCount = 0
+        let refreshed = expectation(description: "Landing page pull-to-refresh triggered")
+
+        let view = HomeTabView(
+            selectedArrivalStopIDs: [],
+            selectedStationPair: nil,
+            selectedStationDisplayName: "",
+            selectedStopID: "",
+            selectedTransitMethodRawValue: .constant(TransitMethod.line1.rawValue),
+            selectedMethod: .line1,
+            arrivals: [],
+            activeAlerts: [],
+            groupedArrivalSections: [],
+            isLoading: false,
+            errorMessage: nil,
+            isShowingStaleArrivals: false,
+            lastUpdatedAt: nil,
+            nearbyLinePreview: nil,
+            nearbyLinePreviewMessage: nil,
+            quickStartStations: Array(TransitStation.hubStationPairs.prefix(3)),
+            isShowingNearestQuickStart: false,
+            reloadKey: "",
+            nearbyLineReloadKey: "test-landing",
+            onLoadArrivals: { _ in },
+            onPullToRefresh: {
+                pullRefreshCount += 1
+                refreshed.fulfill()
+            },
+            onRequestLocationAuthorization: {},
+            onLoadNearbyLinePreview: {},
+            onAdvanceDemoPreview: { _ in },
+            onSelectStation: { _ in }
+        )
+        .environment(AuthManager())
+        .environment(UserProfileSyncService())
+        .environment(SubscriptionManager(startStoreKitListeners: false))
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        let host = UIHostingController(rootView: view)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        let scrollView = try await waitForRefreshableScrollView(in: window)
+        XCTAssertTrue(scrollView.alwaysBounceVertical, "Landing page ScrollView should always bounce vertically for pull-to-refresh")
+        let refreshControl = try XCTUnwrap(scrollView.refreshControl)
+
+        refreshControl.beginRefreshing()
+        refreshControl.sendActions(for: .valueChanged)
+
+        await fulfillment(of: [refreshed], timeout: 3.0)
+        XCTAssertEqual(pullRefreshCount, 1)
+    }
+
+    @MainActor
+    func testHomeTabArrivalsListPullToRefreshTriggersCallback() async throws {
+        let station = try XCTUnwrap(TransitStation.line1StationPairs.first)
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
+        let sampleArrival = Arrival(
+            routeShortName: "1 Line",
+            tripHeadsign: "Lynnwood City Center",
+            scheduledArrivalTimeMs: nowMs + 300_000,
+            predictedArrivalTimeMs: nowMs + 300_000,
+            status: "default"
+        )
+        var pullRefreshCount = 0
+        let refreshed = expectation(description: "Arrivals list pull-to-refresh triggered")
+
+        let view = HomeTabView(
+            selectedArrivalStopIDs: [station.northboundStop.stopID, station.southboundStop.stopID],
+            selectedStationPair: station,
+            selectedStationDisplayName: station.name,
+            selectedStopID: station.southboundStop.stopID,
+            selectedTransitMethodRawValue: .constant(TransitMethod.line1.rawValue),
+            selectedMethod: .line1,
+            arrivals: [sampleArrival],
+            activeAlerts: [],
+            groupedArrivalSections: [
+                ArrivalSection(title: "To Lynnwood", direction: .primary, arrivals: [sampleArrival])
+            ],
+            isLoading: false,
+            errorMessage: nil,
+            isShowingStaleArrivals: false,
+            lastUpdatedAt: Date(),
+            nearbyLinePreview: nil,
+            nearbyLinePreviewMessage: nil,
+            quickStartStations: [station],
+            isShowingNearestQuickStart: false,
+            reloadKey: "\(station.northboundStop.stopID),\(station.southboundStop.stopID)",
+            nearbyLineReloadKey: "test-station",
+            onLoadArrivals: { _ in },
+            onPullToRefresh: {
+                pullRefreshCount += 1
+                refreshed.fulfill()
+            },
+            onRequestLocationAuthorization: {},
+            onLoadNearbyLinePreview: {},
+            onAdvanceDemoPreview: { _ in },
+            onSelectStation: { _ in }
+        )
+        .environment(AuthManager())
+        .environment(UserProfileSyncService())
+        .environment(SubscriptionManager(startStoreKitListeners: false))
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        let host = UIHostingController(rootView: view)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        let scrollView = try await waitForRefreshableScrollView(in: window)
+        let refreshControl = try XCTUnwrap(scrollView.refreshControl)
+
+        refreshControl.beginRefreshing()
+        refreshControl.sendActions(for: .valueChanged)
+
+        await fulfillment(of: [refreshed], timeout: 3.0)
+        XCTAssertEqual(pullRefreshCount, 1)
+    }
+
+    private func waitForRefreshableScrollView(in rootView: UIView, timeout: TimeInterval = 3.0) async throws -> UIScrollView {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            rootView.setNeedsLayout()
+            rootView.layoutIfNeeded()
+            if let found = findRefreshableScrollView(in: rootView) {
+                return found
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("Expected a UIScrollView with a UIRefreshControl attached inside HomeTabView")
+        throw NSError(domain: "SoundlyTests", code: 1)
+    }
+
+    private func findRefreshableScrollView(in view: UIView) -> UIScrollView? {
+        if let scrollView = view as? UIScrollView, scrollView.refreshControl != nil {
+            return scrollView
+        }
+        for subview in view.subviews {
+            if let found = findRefreshableScrollView(in: subview) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Guest Mode Session, Persistence & Account Upgrade Migration Tests
+
+    @MainActor
+    func testGuestSessionPersistsAcrossLaunchesAndMigratesIntoNewAccount() throws {
+        let suiteName = "SoundlyTests.GuestMigration.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SoundlyGuestStats-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        // 1. Fresh launch starts signed out; tapping "Continue without Account" enters `.guest`.
+        let auth = AuthManager(defaults: defaults, launchArguments: [])
+        XCTAssertEqual(auth.sessionState, .signedOut)
+        XCTAssertFalse(auth.isGuest)
+        XCTAssertNil(auth.activeLocalScopeUID)
+
+        auth.continueAsGuest()
+        XCTAssertEqual(auth.sessionState, .guest)
+        XCTAssertTrue(auth.isGuest)
+        XCTAssertTrue(auth.hasActiveSession)
+        XCTAssertFalse(auth.isAuthenticated)
+        XCTAssertEqual(auth.activeLocalScopeUID, SharedStore.guestSessionUID)
+        XCTAssertTrue(SharedStore.isGuestSessionActive(in: defaults))
+
+        // 2. Guest selects a station, saves a route, and logs an on-device Ride Stats trip.
+        defaults.set("roosevelt", forKey: SharedStore.selectedStationIDKey)
+        defaults.set("Roosevelt", forKey: SharedStore.selectedStopNameKey)
+        defaults.set("kilometers", forKey: SharedStore.distanceUnitKey)
+        SharedStore.persistActiveSessionToUserScope(uid: SharedStore.guestSessionUID, in: defaults)
+
+        let guestStats = RideStatsStore(
+            baseDirectory: tempRoot,
+            initialUID: SharedStore.guestSessionUID,
+            defaults: defaults
+        )
+        guestStats.setTrackingEnabled(true)
+        _ = guestStats.logManualTrip(
+            originStationID: "Roosevelt Station",
+            destinationStationID: "Westlake Station",
+            preferredMethod: .line1
+        )
+        XCTAssertEqual(guestStats.totalTrips, 1)
+
+        // 3. Simulated app relaunch automatically restores `.guest` and the guest's saved station.
+        let relaunchedAuth = AuthManager(defaults: defaults, launchArguments: [])
+        XCTAssertEqual(relaunchedAuth.sessionState, .guest)
+        XCTAssertEqual(defaults.string(forKey: SharedStore.selectedStationIDKey), "roosevelt")
+        XCTAssertEqual(defaults.string(forKey: SharedStore.distanceUnitKey), "kilometers")
+
+        // `-SoundlyForceAuthGate` overrides restored guest mode for deterministic UI tests while keeping cache intact.
+        let forcedGateAuth = AuthManager(defaults: defaults, launchArguments: ["-SoundlyForceAuthGate"])
+        XCTAssertEqual(forcedGateAuth.sessionState, .signedOut)
+
+        // Re-enter guest mode and confirm cached station & preferences are still intact.
+        forcedGateAuth.continueAsGuest()
+        XCTAssertEqual(defaults.string(forKey: SharedStore.selectedStationIDKey), "roosevelt")
+
+        // 4. Upgrading from Guest Mode to a brand-new UID migrates preferences and Ride Stats cleanly.
+        let migrated = SharedStore.migrateGuestScopeToSignedInUserIfUninitialized(
+            targetUID: "new-apple-uid",
+            in: defaults
+        )
+        XCTAssertTrue(migrated)
+        RideStatsStore.migrateGuestStatsIfNeeded(toUID: "new-apple-uid", baseDirectory: tempRoot)
+        SharedStore.deactivateGuestSession(preserveGuestCache: false, in: defaults)
+        SharedStore.activateUserSession(uid: "new-apple-uid", in: defaults)
+
+        XCTAssertFalse(SharedStore.isGuestSessionActive(in: defaults))
+        XCTAssertEqual(defaults.string(forKey: SharedStore.selectedStationIDKey), "roosevelt")
+        XCTAssertEqual(defaults.string(forKey: SharedStore.distanceUnitKey), "kilometers")
+
+        let upgradedStats = RideStatsStore(
+            baseDirectory: tempRoot,
+            initialUID: "new-apple-uid",
+            defaults: defaults
+        )
+        XCTAssertTrue(upgradedStats.isTrackingEnabled)
+        XCTAssertEqual(upgradedStats.totalTrips, 1)
+
+        // An already-initialized account is never overwritten by guest state.
+        SharedStore.activateGuestSession(in: defaults)
+        defaults.set("capitol-hill", forKey: SharedStore.selectedStationIDKey)
+        SharedStore.persistActiveSessionToUserScope(uid: SharedStore.guestSessionUID, in: defaults)
+        XCTAssertFalse(
+            SharedStore.migrateGuestScopeToSignedInUserIfUninitialized(
+                targetUID: "new-apple-uid",
+                in: defaults
+            )
+        )
+        SharedStore.activateUserSession(uid: "new-apple-uid", in: defaults)
+        XCTAssertEqual(defaults.string(forKey: SharedStore.selectedStationIDKey), "roosevelt")
+    }
+
+    @MainActor
+    func testExitGuestSessionCanPreserveOrClearGuestData() throws {
+        let suiteName = "SoundlyTests.GuestClear.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let auth = AuthManager(defaults: defaults, launchArguments: [])
+        auth.continueAsGuest()
+        defaults.set("westlake", forKey: SharedStore.selectedStationIDKey)
+        SharedStore.persistActiveSessionToUserScope(uid: SharedStore.guestSessionUID, in: defaults)
+
+        // Soft exit returns to sign-in screen while keeping guest cache if they re-enter guest mode.
+        auth.exitGuestSession(clearGuestData: false)
+        XCTAssertEqual(auth.sessionState, .signedOut)
+        XCTAssertNil(defaults.string(forKey: SharedStore.selectedStationIDKey))
+
+        auth.continueAsGuest()
+        XCTAssertEqual(defaults.string(forKey: SharedStore.selectedStationIDKey), "westlake")
+
+        // Full clear purges guest cache permanently.
+        auth.exitGuestSession(clearGuestData: true)
+        XCTAssertEqual(auth.sessionState, .signedOut)
+        auth.continueAsGuest()
+        XCTAssertNil(defaults.string(forKey: SharedStore.selectedStationIDKey))
+    }
+
+    func testGuestProPurchaseClaimsToFirstSignedInAccountAndDoesNotLeakToOtherAccounts() throws {
+        let suiteName = "SoundlyTests.GuestProClaim.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let guestOriginalID: UInt64 = 2_000_000_987_654
+
+        // 1. Unclaimed guest purchase (`appAccountToken == nil`) is active in Guest Mode.
+        XCTAssertTrue(
+            SubscriptionManager.canAccessTransaction(
+                originalID: guestOriginalID,
+                transactionToken: nil,
+                activeFirebaseUID: nil,
+                expectedAccountToken: nil,
+                in: defaults
+            )
+        )
+        XCTAssertNil(SharedStore.claimedOwnerUID(forOriginalTransactionID: guestOriginalID, in: defaults))
+
+        // 2. First signed-in account ("account-a") claims the guest purchase and keeps Pro.
+        let tokenA = ProAccessRules.appAccountToken(forFirebaseUID: "account-a")
+        XCTAssertTrue(
+            SubscriptionManager.canAccessTransaction(
+                originalID: guestOriginalID,
+                transactionToken: nil,
+                activeFirebaseUID: "account-a",
+                expectedAccountToken: tokenA,
+                in: defaults
+            )
+        )
+        XCTAssertEqual(
+            SharedStore.claimedOwnerUID(forOriginalTransactionID: guestOriginalID, in: defaults),
+            "account-a"
+        )
+
+        // 3. Switching to a second free account ("account-b") on the same iPhone stays Free.
+        let tokenB = ProAccessRules.appAccountToken(forFirebaseUID: "account-b")
+        XCTAssertFalse(
+            SubscriptionManager.canAccessTransaction(
+                originalID: guestOriginalID,
+                transactionToken: nil,
+                activeFirebaseUID: "account-b",
+                expectedAccountToken: tokenB,
+                in: defaults
+            )
+        )
+
+        // 4. Returning to Guest Mode after Account A claimed the purchase also stays Free.
+        XCTAssertFalse(
+            SubscriptionManager.canAccessTransaction(
+                originalID: guestOriginalID,
+                transactionToken: nil,
+                activeFirebaseUID: nil,
+                expectedAccountToken: nil,
+                in: defaults
+            )
+        )
+
+        // 5. Signing back into Account A restores Pro access.
+        XCTAssertTrue(
+            SubscriptionManager.canAccessTransaction(
+                originalID: guestOriginalID,
+                transactionToken: nil,
+                activeFirebaseUID: "account-a",
+                expectedAccountToken: tokenA,
+                in: defaults
+            )
+        )
+
+        // 6. Signed-in purchases stamped with `appAccountToken` also never leak into Guest Mode.
+        let signedOriginalID: UInt64 = 2_000_000_111_222
+        XCTAssertFalse(
+            SubscriptionManager.canAccessTransaction(
+                originalID: signedOriginalID,
+                transactionToken: tokenA,
+                activeFirebaseUID: nil,
+                expectedAccountToken: nil,
+                in: defaults
+            )
+        )
+
+        // 7. Deleting Account A releases the claim so an active Apple ID purchase is not permanently orphaned.
+        SharedStore.purgeUserScope(uid: "account-a", in: defaults)
+        XCTAssertNil(SharedStore.claimedOwnerUID(forOriginalTransactionID: guestOriginalID, in: defaults))
+        XCTAssertTrue(
+            SubscriptionManager.canAccessTransaction(
+                originalID: guestOriginalID,
+                transactionToken: nil,
+                activeFirebaseUID: nil,
+                expectedAccountToken: nil,
                 in: defaults
             )
         )

@@ -43,9 +43,15 @@ struct ProfileAvatarView: View {
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-            Text(authManager.currentUser?.initials ?? "S")
-                .font(.system(size: size * 0.38, weight: .bold, design: .rounded))
-                .foregroundStyle(.tint)
+            if let user = authManager.currentUser {
+                Text(user.initials)
+                    .font(.system(size: size * 0.38, weight: .bold, design: .rounded))
+                    .foregroundStyle(.tint)
+            } else {
+                Image(systemName: "person.fill")
+                    .font(.system(size: size * 0.42, weight: .bold))
+                    .foregroundStyle(.tint)
+            }
         }
     }
 }

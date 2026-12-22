@@ -7,40 +7,31 @@ struct RootAuthGateView: View {
     private var tipStore = OnboardingTipStore.shared
     @AppStorage(SharedStore.appThemeKey, store: SharedStore.defaults) private var appThemeRawValue = AppTheme.system.rawValue
     @State private var deferredProWelcomeAfterPaywall = false
+    @State private var hasCommittedFirstLaunchFrame = false
     @State private var isLaunchOverlayVisible = true
     @State private var launchStartedAt = Date()
 
     var body: some View {
-        @Bindable var bindableSub = subscriptionManager
-        @Bindable var bindableTips = tipStore
+        @Bindable var bindableAuth = authManager
 
         Group {
-            switch authManager.sessionState {
-            case .initializing:
+            if !hasCommittedFirstLaunchFrame {
+                // Commit SoundlyLaunchView alone on Frame 0 so iOS's blank black UILaunchScreen
+                // transitions to the branded wordmark immediately without waiting on Liquid Glass,
+                // Canvas, or MapKit root-hierarchy setup.
                 authSplashView
-            case .signedOut:
-                AuthGateView()
-                    .transition(.opacity)
-            case .signedIn(let user):
-                ContentView()
-                    .id(user.uid)
-                    .transition(.opacity)
-                    .sheet(item: $bindableSub.presentedPaywallTrigger) { trigger in
-                        SoundlyProPaywallView(trigger: trigger)
-                    }
-                    .sheet(isPresented: $bindableTips.isPresentingProWelcomeSheet) {
-                        SoundlyProWelcomePassSheet(
-                            activePlan: subscriptionManager.activePlan,
-                            onSelectAction: { quickAction in
-                                tipStore.triggerProQuickAction(quickAction)
-                            },
-                            onDismiss: {
-                                tipStore.dismissProWelcomeSheet()
-                            }
-                        )
-                        .presentationDetents([.height(615), .large])
-                        .presentationDragIndicator(.visible)
-                    }
+            } else {
+                switch authManager.sessionState {
+                case .initializing:
+                    authSplashView
+                case .signedOut:
+                    AuthGateView(isBackdropAnimationPaused: isLaunchOverlayVisible)
+                        .transition(.opacity)
+                case .guest:
+                    activeRiderRootView(scopeID: SharedStore.guestSessionUID)
+                case .signedIn(let user):
+                    activeRiderRootView(scopeID: user.uid)
+                }
             }
         }
         .overlay {
@@ -52,12 +43,15 @@ struct RootAuthGateView: View {
         }
         .task { await dismissLaunchOverlayWhenReady() }
         .scrollIndicators(.hidden)
-        .animation(.smooth(duration: 0.25), value: authManager.isAuthenticated)
+        .animation(.smooth(duration: 0.25), value: authManager.hasActiveSession)
         .preferredColorScheme(
             ProAccessRules.effectiveAppTheme(appThemeRawValue, isPro: subscriptionManager.isPro).colorScheme
         )
+        .sheet(isPresented: $bindableAuth.isPresentingSignInSheet) {
+            AuthGateView(isPresentedModally: true)
+        }
         .onChange(of: subscriptionManager.isPro) { wasPro, isNowPro in
-            guard authManager.isAuthenticated else { return }
+            guard authManager.hasActiveSession else { return }
             if isNowPro && !tipStore.hasSeenProWelcomeSheet {
                 if subscriptionManager.presentedPaywallTrigger != nil {
                     deferredProWelcomeAfterPaywall = true
@@ -85,35 +79,71 @@ struct RootAuthGateView: View {
                 }
             }
         }
-        .onChange(of: authManager.currentUser?.uid) { oldUID, newUID in
-            if oldUID != nil && oldUID != newUID {
+        .onChange(of: authManager.activeLocalScopeUID) { oldScopeUID, newScopeUID in
+            let isUpgradingGuestToAccount = (oldScopeUID == SharedStore.guestSessionUID && newScopeUID != nil)
+            if oldScopeUID != nil && oldScopeUID != newScopeUID && !isUpgradingGuestToAccount {
                 TripWatchStore.shared.cancelActiveWatch(clearPendingFeedback: true)
                 FeedbackService.shared.dismissCaptureBanner()
             }
             deferredProWelcomeAfterPaywall = false
-            tipStore.syncActiveUser(uid: newUID)
-            RideLocationTracker.shared.handleActiveUserChange(uid: newUID)
-            subscriptionManager.setActiveUser(uid: newUID)
+            tipStore.syncActiveUser(uid: newScopeUID)
+            RideLocationTracker.shared.handleActiveUserChange(uid: newScopeUID)
+            subscriptionManager.setActiveUser(uid: newScopeUID)
         }
-        .task(id: authManager.currentUser?.uid) {
-            let uid = authManager.currentUser?.uid
-            tipStore.syncActiveUser(uid: uid)
-            RideLocationTracker.shared.handleActiveUserChange(uid: uid)
-            subscriptionManager.setActiveUser(uid: uid)
+        .task(id: authManager.activeLocalScopeUID) {
+            let scopeUID = authManager.activeLocalScopeUID
+            tipStore.syncActiveUser(uid: scopeUID)
+            RideLocationTracker.shared.handleActiveUserChange(uid: scopeUID)
+            subscriptionManager.setActiveUser(uid: scopeUID)
 
             if let user = authManager.currentUser {
                 await profileSync.bootstrapAndListen(for: user)
             } else {
-                TripWatchStore.shared.cancelActiveWatch(clearPendingFeedback: true)
-                FeedbackService.shared.dismissCaptureBanner()
+                if scopeUID == nil {
+                    TripWatchStore.shared.cancelActiveWatch(clearPendingFeedback: true)
+                    FeedbackService.shared.dismissCaptureBanner()
+                }
                 profileSync.stopSync()
             }
         }
     }
 
+    @ViewBuilder
+    private func activeRiderRootView(scopeID: String) -> some View {
+        @Bindable var bindableSub = subscriptionManager
+        @Bindable var bindableTips = tipStore
+
+        ContentView()
+            .id(scopeID)
+            .transition(.opacity)
+            .sheet(item: $bindableSub.presentedPaywallTrigger) { trigger in
+                SoundlyProPaywallView(trigger: trigger)
+            }
+            .sheet(isPresented: $bindableTips.isPresentingProWelcomeSheet) {
+                SoundlyProWelcomePassSheet(
+                    activePlan: subscriptionManager.activePlan,
+                    onSelectAction: { quickAction in
+                        tipStore.triggerProQuickAction(quickAction)
+                    },
+                    onDismiss: {
+                        tipStore.dismissProWelcomeSheet()
+                    }
+                )
+                .presentationDetents([.height(615), .large])
+                .presentationDragIndicator(.visible)
+            }
+    }
+
     /// Keeps the branded gradient up until auth has resolved and (for signed-in users) profile data has
     /// hydrated, with a minimum display time to avoid a flash and a hard cap so we never get stuck.
     private func dismissLaunchOverlayWhenReady() async {
+        // Sleep past the initial CoreAnimation commit so SoundlyLaunchView paints onto the
+        // screen immediately on Frame 0, then mount the underlying root view behind the splash.
+        try? await Task.sleep(for: .milliseconds(35))
+        if !hasCommittedFirstLaunchFrame {
+            hasCommittedFirstLaunchFrame = true
+        }
+
         let minimum: TimeInterval = 0.7
         let maximum: TimeInterval = 4.0
         while !Task.isCancelled {

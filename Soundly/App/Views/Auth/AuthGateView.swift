@@ -8,8 +8,11 @@ private enum EmailFormMode: String, CaseIterable, Identifiable {
 }
 
 struct AuthGateView: View {
+    var isPresentedModally: Bool = false
+    var isBackdropAnimationPaused: Bool = false
+
     @Environment(AuthManager.self) private var authManager
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dismiss) private var dismiss
 
     @State private var mode: EmailFormMode = .signIn
     @State private var displayName = ""
@@ -82,6 +85,10 @@ struct AuthGateView: View {
                                     orDivider
 
                                     socialSignInPills
+
+                                    if !isPresentedModally {
+                                        guestEntrySection
+                                    }
                                 }
                                 .padding(20)
                                 .liquidGlassCard(cornerRadius: 34)
@@ -97,30 +104,54 @@ struct AuthGateView: View {
                     .scrollDismissesKeyboard(.interactively)
                 }
             }
-            .toolbar(.hidden, for: .navigationBar)
+            .toolbar(isPresentedModally ? .visible : .hidden, for: .navigationBar)
+            .toolbar {
+                if isPresentedModally {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") {
+                            authManager.clearMessages()
+                            dismiss()
+                        }
+                    }
+                }
+            }
             .sheet(isPresented: $isShowingPasswordResetSheet) {
                 PasswordResetSheet(initialEmail: email)
             }
         }
     }
 
-    private var ambientBackdrop: some View {
-        ZStack {
-            Color(.systemGroupedBackground)
+    private var guestEntrySection: some View {
+        VStack(spacing: 6) {
+            Button {
+                focusedField = nil
+                authManager.continueAsGuest()
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "tram.fill")
+                        .font(.caption.weight(.semibold))
+                    Text("Continue without Account")
+                        .font(.footnote.weight(.semibold))
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .frame(height: 38)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(authManager.isSubmitting)
 
-            Circle()
-                .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.16))
-                .frame(width: 280, height: 280)
-                .blur(radius: 70)
-                .offset(x: -90, y: -160)
-
-            Circle()
-                .fill(Color.teal.opacity(colorScheme == .dark ? 0.18 : 0.13))
-                .frame(width: 260, height: 260)
-                .blur(radius: 75)
-                .offset(x: 110, y: 150)
+            Text("Stations, routes & Ride Stats stay on device. Sign in anytime to sync.")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 8)
         }
-        .ignoresSafeArea()
+        .padding(.top, 2)
+    }
+
+    private var ambientBackdrop: some View {
+        AuthTransitTracksBackdropView(isPaused: isBackdropAnimationPaused)
     }
 
     private var modePillToggle: some View {
