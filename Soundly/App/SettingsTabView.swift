@@ -158,6 +158,9 @@ struct SettingsTabView: View {
             }
             return "Soundly Rider"
         }
+        if authManager.isGuest {
+            return "Guest Rider"
+        }
         return "Account"
     }
 

@@ -6,6 +6,7 @@ struct FeedbackSheetView: View {
 
     @Environment(AuthManager.self) private var authManager
     @Environment(SubscriptionManager.self) private var subscriptionManager
+    @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
@@ -53,6 +54,10 @@ struct FeedbackSheetView: View {
         NavigationStack {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 18) {
+                    if authManager.currentUser == nil {
+                        guestFeedbackSignInCard
+                    }
+
                     if let watchedTrain = draft.watchedTrain {
                         watchedTrainContextCard(watchedTrain)
                     }
@@ -403,6 +408,89 @@ struct FeedbackSheetView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+    }
+
+    private var guestFeedbackSignInCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "person.crop.circle.badge.checkmark")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.tint)
+                Text("Sign in to send in-app reports, or email support directly.")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.primary)
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    HapticFeedback.playImpact(style: .light)
+                    authManager.presentSignInSheet()
+                } label: {
+                    Label("Sign In", systemImage: "person.fill")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 36)
+                        .liquidGlassCapsule(tint: .accentColor, interactive: true)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    HapticFeedback.playImpact(style: .light)
+                    openURL(composeSupportMailURL())
+                } label: {
+                    Label("Email Support", systemImage: "envelope.fill")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 36)
+                        .liquidGlassCapsule(interactive: true)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(0.24), lineWidth: 1)
+        )
+    }
+
+    private func composeSupportMailURL() -> URL {
+        var components = URLComponents()
+        components.scheme = "mailto"
+        components.path = "support@rozar.net"
+        let subject = "Soundly \(selectedCategory.pickerTitle): \(selectedTopic)"
+        var bodyLines: [String] = []
+        let trimmed = messageText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            bodyLines.append(trimmed)
+        }
+        if let rating = selectedAccuracyRating {
+            bodyLines.append("Accuracy rating: \(rating.displayTitle)")
+        }
+        if let watched = draft.watchedTrain {
+            bodyLines.append("Watched train: \(watched.lineLabel) · \(watched.summaryLine)")
+        }
+        if includeDiagnostics {
+            let diag = diagnosticsPreview
+            bodyLines.append("")
+            bodyLines.append("--- Diagnostics ---")
+            bodyLines.append("Soundly v\(diag.appVersion) (\(diag.buildNumber)) · iOS \(diag.iosVersion)")
+            if !diag.selectedStationName.isEmpty {
+                bodyLines.append("Station: \(diag.selectedStationName) (\(diag.transitFilter))")
+            }
+            bodyLines.append("Feed: \(diag.lastApiStatus)")
+        }
+        components.queryItems = [
+            URLQueryItem(name: "subject", value: subject),
+            URLQueryItem(name: "body", value: bodyLines.joined(separator: "\n")),
+        ]
+        return components.url ?? ReleaseInfo.supportEmailURL
     }
 
     private func handleSend() async {

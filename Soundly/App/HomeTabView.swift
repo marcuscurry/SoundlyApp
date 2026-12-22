@@ -1081,6 +1081,8 @@ private final class HomeAlertGeometryStore {
     var alertCardGlobalFrame: CGRect = .zero
     var floatingAlertDismissGlobalFrame: CGRect = .zero
     var homeContentGlobalTopY: CGFloat = 0
+
+    nonisolated deinit {}
 }
 
 struct NearbyLinePreview {

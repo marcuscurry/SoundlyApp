@@ -13,6 +13,9 @@ struct SharedStationArrivalsCache: Codable {
 enum SharedStore {
     nonisolated static let appGroupIdentifier = "group.net.rozar.soundly"
     nonisolated static let activeSignedInUIDKey = "activeSignedInUID"
+    nonisolated static let guestSessionUID = "local-guest"
+    nonisolated static let isGuestSessionActiveKey = "isGuestSessionActive_v1"
+    nonisolated static let claimedTransactionOwnersKey = "claimedOriginalTransactionOwners_v1"
     nonisolated static let latestStationArrivalsCacheKey = "latestStationArrivalsCache_v1"
     nonisolated static let multiStationArrivalsCacheKey = "multiStationArrivalsCache_v1"
     nonisolated static let tabbedMeridianActiveMapKey = "tabbedMeridianActiveBySignature_v1"
@@ -129,6 +132,148 @@ enum SharedStore {
 
     nonisolated static func hasActiveSignedInUser(in defaults: UserDefaults = SharedStore.defaults) -> Bool {
         activeSignedInUID(in: defaults) != nil
+    }
+
+    nonisolated static func isGuestSessionActive(in defaults: UserDefaults = SharedStore.defaults) -> Bool {
+        defaults.bool(forKey: isGuestSessionActiveKey)
+    }
+
+    /// Activates an isolated on-device guest session (`"local-guest"`) so riders can use Soundly
+    /// without an account while keeping preferences, saved routes, and Ride Stats persisted across launches.
+    nonisolated static func activateGuestSession(in defaults: UserDefaults = SharedStore.defaults) {
+        defaults.set(true, forKey: isGuestSessionActiveKey)
+        activateUserSession(uid: guestSessionUID, in: defaults)
+    }
+
+    /// Exits guest mode, optionally preserving or purging the local `"local-guest"` cache.
+    nonisolated static func deactivateGuestSession(
+        preserveGuestCache: Bool = true,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) {
+        defaults.removeObject(forKey: isGuestSessionActiveKey)
+        if activeSignedInUID(in: defaults) == guestSessionUID {
+            deactivateUserSession(preserveOutgoingUserCache: preserveGuestCache, in: defaults)
+        }
+        if !preserveGuestCache {
+            purgeUserScope(uid: guestSessionUID, in: defaults)
+        }
+    }
+
+    /// Copies on-device guest preferences, saved routes, recents, onboarding progress, and Ride Stats opt-in
+    /// into `targetUID` when a guest upgrades to a brand-new account on this device.
+    /// Returns `true` if `targetUID` had not been initialized locally and received the guest state.
+    @discardableResult
+    nonisolated static func migrateGuestScopeToSignedInUserIfUninitialized(
+        targetUID: String,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) -> Bool {
+        let trimmed = targetUID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != guestSessionUID else { return false }
+
+        if activeSignedInUID(in: defaults) == guestSessionUID {
+            persistActiveSessionToUserScope(uid: guestSessionUID, in: defaults)
+        }
+
+        guard hasInitializedUserScope(forUID: guestSessionUID, in: defaults),
+              !hasInitializedUserScope(forUID: trimmed, in: defaults) else {
+            return false
+        }
+
+        for key in tier1And2StringKeys {
+            if let value = defaults.string(forKey: scopedKey(key, forUID: guestSessionUID)) {
+                defaults.set(value, forKey: scopedKey(key, forUID: trimmed))
+            }
+        }
+
+        for key in tier2IntegerKeys {
+            let guestKey = scopedKey(key, forUID: guestSessionUID)
+            if defaults.object(forKey: guestKey) != nil {
+                defaults.set(defaults.integer(forKey: guestKey), forKey: scopedKey(key, forUID: trimmed))
+            }
+        }
+
+        if let recents = defaults.stringArray(forKey: scopedKey(recentStationIDsKey, forUID: guestSessionUID)) {
+            defaults.set(recents, forKey: scopedKey(recentStationIDsKey, forUID: trimmed))
+        }
+
+        if let dismissedTips = defaults.stringArray(forKey: scopedKey(dismissedOnboardingTipsKey, forUID: guestSessionUID)) {
+            defaults.set(dismissedTips, forKey: scopedKey(dismissedOnboardingTipsKey, forUID: trimmed))
+        }
+
+        let guestProWelcomeKey = scopedKey(hasSeenProWelcomePassKey, forUID: guestSessionUID)
+        if defaults.bool(forKey: guestProWelcomeKey) {
+            defaults.set(true, forKey: scopedKey(hasSeenProWelcomePassKey, forUID: trimmed))
+        }
+
+        let guestRideStatsKey = rideStatsTrackingEnabledKey(forUID: guestSessionUID)
+        if defaults.object(forKey: guestRideStatsKey) != nil {
+            defaults.set(
+                defaults.bool(forKey: guestRideStatsKey),
+                forKey: rideStatsTrackingEnabledKey(forUID: trimmed)
+            )
+        }
+
+        defaults.set(true, forKey: scopedKey(userScopeInitializedSuffix, forUID: trimmed))
+        return true
+    }
+
+    // MARK: - Guest StoreKit Purchase Claiming (First Signed-In Account Binding)
+
+    /// Returns the Firebase UID that has claimed an untagged (Guest) StoreKit `originalID`, or `nil` if unclaimed.
+    nonisolated static func claimedOwnerUID(
+        forOriginalTransactionID originalID: UInt64,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) -> String? {
+        guard let map = defaults.dictionary(forKey: claimedTransactionOwnersKey) as? [String: String],
+              let owner = map[String(originalID)]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !owner.isEmpty else {
+            return nil
+        }
+        return owner
+    }
+
+    /// Claims an untagged (Guest) StoreKit `originalID` for `uid` if no account has claimed it yet,
+    /// returning the authoritative owner UID.
+    @discardableResult
+    nonisolated static func claimOriginalTransactionIDIfUnclaimed(
+        _ originalID: UInt64,
+        forUID uid: String,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) -> String? {
+        let trimmed = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != guestSessionUID else {
+            return claimedOwnerUID(forOriginalTransactionID: originalID, in: defaults)
+        }
+
+        let txKey = String(originalID)
+        var map = (defaults.dictionary(forKey: claimedTransactionOwnersKey) as? [String: String]) ?? [:]
+        if let existing = map[txKey]?.trimmingCharacters(in: .whitespacesAndNewlines), !existing.isEmpty {
+            return existing
+        }
+        map[txKey] = trimmed
+        defaults.set(map, forKey: claimedTransactionOwnersKey)
+        return trimmed
+    }
+
+    /// Releases any `originalID` claims bound to `uid` when that Soundly account is permanently deleted,
+    /// ensuring an active Apple ID subscription or lifetime unlock is never orphaned to a deleted account.
+    nonisolated static func releaseClaimedTransactions(
+        forUID uid: String,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) {
+        let trimmed = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              var map = defaults.dictionary(forKey: claimedTransactionOwnersKey) as? [String: String] else {
+            return
+        }
+        let beforeCount = map.count
+        map = map.filter { $0.value != trimmed }
+        guard map.count != beforeCount else { return }
+        if map.isEmpty {
+            defaults.removeObject(forKey: claimedTransactionOwnersKey)
+        } else {
+            defaults.set(map, forKey: claimedTransactionOwnersKey)
+        }
     }
 
     nonisolated static func hasInitializedUserScope(
@@ -271,6 +416,7 @@ enum SharedStore {
         for suffix in allScopedSuffixes {
             defaults.removeObject(forKey: scopedKey(suffix, forUID: trimmed))
         }
+        releaseClaimedTransactions(forUID: trimmed, in: defaults)
     }
 
     nonisolated private static func clearActiveUserWorkingKeys(in defaults: UserDefaults) {

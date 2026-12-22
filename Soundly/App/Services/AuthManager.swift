@@ -102,6 +102,7 @@ struct AuthUser: Equatable, Sendable {
 enum AuthSessionState: Equatable {
     case initializing
     case signedOut
+    case guest
     case signedIn(AuthUser)
 }
 
@@ -111,9 +112,12 @@ final class AuthManager {
     private(set) var sessionState: AuthSessionState = .initializing
     private(set) var isSubmitting = false
     private(set) var activeSocialProvider: AuthProviderKind?
+    var isPresentingSignInSheet = false
     var errorMessage: String?
     var statusMessage: String?
 
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let forceAuthGateOnLaunch: Bool
     @ObservationIgnored private nonisolated(unsafe) var authStateHandle: AuthStateDidChangeListenerHandle?
     private var appleCoordinator: AppleSignInCoordinator?
 
@@ -128,8 +132,51 @@ final class AuthManager {
         currentUser != nil
     }
 
-    init() {
+    var isGuest: Bool {
+        if case .guest = sessionState {
+            return true
+        }
+        return false
+    }
+
+    var hasActiveSession: Bool {
+        isAuthenticated || isGuest
+    }
+
+    /// Local storage scope UID for the active signed-in user or on-device guest session (`nil` when signed out).
+    var activeLocalScopeUID: String? {
+        if let uid = currentUser?.uid {
+            return uid
+        }
+        if isGuest {
+            return SharedStore.guestSessionUID
+        }
+        return nil
+    }
+
+    init(
+        defaults: UserDefaults = SharedStore.defaults,
+        launchArguments: [String] = ProcessInfo.processInfo.arguments
+    ) {
+        self.defaults = defaults
+        let forceAuthGate = launchArguments.contains("-SoundlyForceAuthGate")
+        self.forceAuthGateOnLaunch = forceAuthGate
+
+        if forceAuthGate {
+            SharedStore.deactivateGuestSession(preserveGuestCache: true, in: defaults)
+        }
+
         guard FirebaseApp.app() != nil else {
+            if !forceAuthGate && SharedStore.isGuestSessionActive(in: defaults) {
+                SharedStore.activateGuestSession(in: defaults)
+                sessionState = .guest
+            } else {
+                sessionState = .signedOut
+            }
+            return
+        }
+
+        if forceAuthGate {
             sessionState = .signedOut
             return
         }
@@ -160,6 +207,36 @@ final class AuthManager {
     @discardableResult
     func handleOpenURL(_ url: URL) -> Bool {
         GIDSignIn.sharedInstance.handle(url)
+    }
+
+    // MARK: - Guest Mode (On-Device Session)
+
+    func continueAsGuest() {
+        clearMessages()
+        isPresentingSignInSheet = false
+        SharedStore.activateGuestSession(in: defaults)
+        sessionState = .guest
+        reloadWidgetTimelines()
+        AppAnalytics.logAuthEvent("continue_as_guest")
+        HapticFeedback.playImpact(style: .light)
+    }
+
+    func presentSignInSheet() {
+        clearMessages()
+        isPresentingSignInSheet = true
+    }
+
+    func exitGuestSession(clearGuestData: Bool = false) {
+        clearMessages()
+        isPresentingSignInSheet = false
+        if clearGuestData {
+            RideLocationTracker.shared.stopMonitoringAndDeactivate()
+            RideStatsStore.shared.purgeStats(forUID: SharedStore.guestSessionUID)
+        }
+        SharedStore.deactivateGuestSession(preserveGuestCache: !clearGuestData, in: defaults)
+        sessionState = .signedOut
+        reloadWidgetTimelines()
+        AppAnalytics.logAuthEvent(clearGuestData ? "guest_data_cleared" : "exit_guest")
     }
 
     // MARK: - Email & Password
@@ -464,8 +541,10 @@ final class AuthManager {
     @discardableResult
     func signOut() -> Bool {
         clearMessages()
+        isPresentingSignInSheet = false
         guard FirebaseApp.app() != nil else {
-            SharedStore.deactivateUserSession()
+            SharedStore.deactivateGuestSession(preserveGuestCache: true, in: defaults)
+            SharedStore.deactivateUserSession(in: defaults)
             sessionState = .signedOut
             reloadWidgetTimelines()
             return true
@@ -473,7 +552,8 @@ final class AuthManager {
 
         do {
             GIDSignIn.sharedInstance.signOut()
-            SharedStore.deactivateUserSession()
+            SharedStore.deactivateGuestSession(preserveGuestCache: true, in: defaults)
+            SharedStore.deactivateUserSession(in: defaults)
             try Auth.auth().signOut()
             sessionState = .signedOut
             reloadWidgetTimelines()
@@ -518,7 +598,8 @@ final class AuthManager {
             try await beforeAuthDelete()
             try await firebaseUser.delete()
             GIDSignIn.sharedInstance.signOut()
-            SharedStore.purgeUserScope(uid: mappedUser.uid)
+            SharedStore.deactivateGuestSession(preserveGuestCache: false, in: defaults)
+            SharedStore.purgeUserScope(uid: mappedUser.uid, in: defaults)
             sessionState = .signedOut
             reloadWidgetTimelines()
             AppAnalytics.logAuthEvent("account_deleted")
@@ -617,13 +698,20 @@ final class AuthManager {
 
     private func applyFirebaseUser(_ firebaseUser: User?) {
         guard let firebaseUser else {
-            if SharedStore.hasActiveSignedInUser() {
-                SharedStore.deactivateUserSession()
+            if !forceAuthGateOnLaunch && SharedStore.isGuestSessionActive(in: defaults) {
+                SharedStore.activateGuestSession(in: defaults)
+                sessionState = .guest
+                return
+            }
+            if SharedStore.hasActiveSignedInUser(in: defaults) {
+                SharedStore.deactivateUserSession(in: defaults)
                 reloadWidgetTimelines()
             }
             sessionState = .signedOut
             return
         }
+
+        isPresentingSignInSheet = false
 
         let providerEmail = firebaseUser.providerData.compactMap(\.email).first(where: { !$0.isEmpty })
         let resolvedEmail = (firebaseUser.email ?? providerEmail ?? "").lowercased()
@@ -642,9 +730,23 @@ final class AuthManager {
             providerIDs: providerIDs.isEmpty ? [AuthProviderKind.password.rawValue] : providerIDs
         )
 
+        // If the rider was exploring in Guest Mode and signs into a brand-new account on this device,
+        // carry their selected station, saved routes, preferences, and Ride Stats into their new UID scope
+        // before cleaning up the temporary guest scope.
+        if isGuest || SharedStore.isGuestSessionActive(in: defaults) {
+            let migrated = SharedStore.migrateGuestScopeToSignedInUserIfUninitialized(
+                targetUID: mapped.uid,
+                in: defaults
+            )
+            if migrated {
+                RideStatsStore.migrateGuestStatsIfNeeded(toUID: mapped.uid)
+            }
+            SharedStore.deactivateGuestSession(preserveGuestCache: false, in: defaults)
+        }
+
         // Activate `mapped.uid`'s isolated local scope BEFORE flipping `sessionState` to `.signedIn`,
         // ensuring `ContentView` never initializes `@AppStorage` or `@State` with another account's data.
-        SharedStore.activateUserSession(uid: mapped.uid)
+        SharedStore.activateUserSession(uid: mapped.uid, in: defaults)
         sessionState = .signedIn(mapped)
     }
 

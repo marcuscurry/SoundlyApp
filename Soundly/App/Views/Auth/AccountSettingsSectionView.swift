@@ -15,6 +15,7 @@ struct AccountView: View {
     @State private var isShowingEditProfile = false
     @State private var isShowingChangePassword = false
     @State private var isShowingDeleteAccount = false
+    @State private var isShowingClearGuestDataConfirm = false
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
@@ -155,12 +156,135 @@ struct AccountView: View {
                         }
                     }
                 }
+            } else {
+                guestAccountContent
             }
         }
         .background(Color(.systemGroupedBackground))
         .navigationTitle("Account")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+    }
+
+    private var guestAccountContent: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            VStack(spacing: 16) {
+                ProfileAvatarView(size: 82)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 2)
+                    )
+
+                VStack(spacing: 6) {
+                    Text("Guest Rider")
+                        .font(.title2.bold())
+                    Text("Your stations, saved routes, and Ride Stats are stored locally on this iPhone.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 8)
+                }
+
+                Button {
+                    HapticFeedback.playImpact(style: .light)
+                    subscriptionManager.presentPaywall(trigger: .accountBadge)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: subscriptionManager.isPro ? "checkmark.seal.fill" : "umbrella.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.tint)
+                        Text(subscriptionManager.isPro ? subscriptionManager.activePlan.displayName : "Umbrella (Free) · Upgrade to Pro")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .liquidGlassCapsule(tint: subscriptionManager.isPro ? .accentColor.opacity(0.20) : nil, interactive: true)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    HapticFeedback.playImpact(style: .light)
+                    authManager.presentSignInSheet()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "icloud.and.arrow.up.fill")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Sign In or Create Account")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .liquidGlassCapsule(tint: .accentColor, interactive: true)
+                }
+                .buttonStyle(.plain)
+
+                Text("Sync across devices with Apple, Google, or Email. Your current stations and routes carry over automatically.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 6)
+            }
+            .padding(22)
+            .frame(maxWidth: .infinity)
+            .background(
+                LinearGradient(
+                    colors: [
+                        Color(.secondarySystemBackground),
+                        Color.accentColor.opacity(0.16),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: 28, style: .continuous)
+            )
+
+            rideStatsSection
+
+            VStack(alignment: .leading, spacing: 10) {
+                sectionHeader("Session")
+
+                VStack(spacing: 0) {
+                    accountActionRow(
+                        title: "Return to Sign-In Screen",
+                        subtitle: "Keep your on-device stations & routes",
+                        systemImage: "person.badge.key.fill"
+                    ) {
+                        authManager.exitGuestSession(clearGuestData: false)
+                    }
+
+                    Divider().padding(.leading, 52)
+
+                    accountActionRow(
+                        title: "Clear Guest Data",
+                        subtitle: "Reset on-device guest stations, routes & Ride Stats",
+                        systemImage: "trash",
+                        tint: .red,
+                        showsChevron: false
+                    ) {
+                        isShowingClearGuestDataConfirm = true
+                    }
+                }
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            }
+        }
+        .padding()
+        .confirmationDialog(
+            "Clear Guest Data?",
+            isPresented: $isShowingClearGuestDataConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Clear Guest Data & Exit", role: .destructive) {
+                authManager.exitGuestSession(clearGuestData: true)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This removes the stations, saved routes, preferences, and Ride Stats saved under Guest Mode on this iPhone.")
+        }
     }
 
     private func profileHeroCard(user: AuthUser) -> some View {

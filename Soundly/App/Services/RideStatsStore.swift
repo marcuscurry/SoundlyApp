@@ -182,6 +182,38 @@ final class RideStatsStore {
         }
     }
 
+    /// Moves any on-device guest Ride Stats file (`ride_stats_local-guest.json`) into `targetUID`'s
+    /// stats file when a guest signs into an account that has no local stats file yet.
+    nonisolated static func migrateGuestStatsIfNeeded(
+        toUID rawTargetUID: String,
+        baseDirectory: URL? = nil,
+        fileManager: FileManager = .default
+    ) {
+        guard let targetUID = normalizedUID(rawTargetUID),
+              targetUID != SharedStore.guestSessionUID else {
+            return
+        }
+        let guestURL = userStorageURL(
+            forUID: SharedStore.guestSessionUID,
+            baseDirectory: baseDirectory,
+            fileManager: fileManager
+        )
+        let targetURL = userStorageURL(
+            forUID: targetUID,
+            baseDirectory: baseDirectory,
+            fileManager: fileManager
+        )
+        guard fileManager.fileExists(atPath: guestURL.path),
+              !fileManager.fileExists(atPath: targetURL.path) else {
+            return
+        }
+        let targetDir = targetURL.deletingLastPathComponent()
+        if !fileManager.fileExists(atPath: targetDir.path) {
+            try? fileManager.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        }
+        try? fileManager.moveItem(at: guestURL, to: targetURL)
+    }
+
     // MARK: - Multi-User Session Switching & Account Deletion Cleanup
 
     /// Switches the active on-device stats store to `uid` (or clears active in-memory state when `uid == nil` on sign-out).

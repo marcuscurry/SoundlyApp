@@ -4176,6 +4176,7 @@ final class SoundlyTests: XCTestCase {
         )
     }
 
+    @MainActor
     func testHomeTabLandingPagePullToRefreshTriggersCallback() async throws {
         var pullRefreshCount = 0
         let refreshed = expectation(description: "Landing page pull-to-refresh triggered")
@@ -4234,6 +4235,7 @@ final class SoundlyTests: XCTestCase {
         XCTAssertEqual(pullRefreshCount, 1)
     }
 
+    @MainActor
     func testHomeTabArrivalsListPullToRefreshTriggersCallback() async throws {
         let station = try XCTUnwrap(TransitStation.line1StationPairs.first)
         let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
@@ -4326,6 +4328,222 @@ final class SoundlyTests: XCTestCase {
             }
         }
         return nil
+    }
+
+    // MARK: - Guest Mode Session, Persistence & Account Upgrade Migration Tests
+
+    @MainActor
+    func testGuestSessionPersistsAcrossLaunchesAndMigratesIntoNewAccount() throws {
+        let suiteName = "SoundlyTests.GuestMigration.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SoundlyGuestStats-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        // 1. Fresh launch starts signed out; tapping "Continue without Account" enters `.guest`.
+        let auth = AuthManager(defaults: defaults, launchArguments: [])
+        XCTAssertEqual(auth.sessionState, .signedOut)
+        XCTAssertFalse(auth.isGuest)
+        XCTAssertNil(auth.activeLocalScopeUID)
+
+        auth.continueAsGuest()
+        XCTAssertEqual(auth.sessionState, .guest)
+        XCTAssertTrue(auth.isGuest)
+        XCTAssertTrue(auth.hasActiveSession)
+        XCTAssertFalse(auth.isAuthenticated)
+        XCTAssertEqual(auth.activeLocalScopeUID, SharedStore.guestSessionUID)
+        XCTAssertTrue(SharedStore.isGuestSessionActive(in: defaults))
+
+        // 2. Guest selects a station, saves a route, and logs an on-device Ride Stats trip.
+        defaults.set("roosevelt", forKey: SharedStore.selectedStationIDKey)
+        defaults.set("Roosevelt", forKey: SharedStore.selectedStopNameKey)
+        defaults.set("kilometers", forKey: SharedStore.distanceUnitKey)
+        SharedStore.persistActiveSessionToUserScope(uid: SharedStore.guestSessionUID, in: defaults)
+
+        let guestStats = RideStatsStore(
+            baseDirectory: tempRoot,
+            initialUID: SharedStore.guestSessionUID,
+            defaults: defaults
+        )
+        guestStats.setTrackingEnabled(true)
+        _ = guestStats.logManualTrip(
+            originStationID: "Roosevelt Station",
+            destinationStationID: "Westlake Station",
+            preferredMethod: .line1
+        )
+        XCTAssertEqual(guestStats.totalTrips, 1)
+
+        // 3. Simulated app relaunch automatically restores `.guest` and the guest's saved station.
+        let relaunchedAuth = AuthManager(defaults: defaults, launchArguments: [])
+        XCTAssertEqual(relaunchedAuth.sessionState, .guest)
+        XCTAssertEqual(defaults.string(forKey: SharedStore.selectedStationIDKey), "roosevelt")
+        XCTAssertEqual(defaults.string(forKey: SharedStore.distanceUnitKey), "kilometers")
+
+        // `-SoundlyForceAuthGate` overrides restored guest mode for deterministic UI tests while keeping cache intact.
+        let forcedGateAuth = AuthManager(defaults: defaults, launchArguments: ["-SoundlyForceAuthGate"])
+        XCTAssertEqual(forcedGateAuth.sessionState, .signedOut)
+
+        // Re-enter guest mode and confirm cached station & preferences are still intact.
+        forcedGateAuth.continueAsGuest()
+        XCTAssertEqual(defaults.string(forKey: SharedStore.selectedStationIDKey), "roosevelt")
+
+        // 4. Upgrading from Guest Mode to a brand-new UID migrates preferences and Ride Stats cleanly.
+        let migrated = SharedStore.migrateGuestScopeToSignedInUserIfUninitialized(
+            targetUID: "new-apple-uid",
+            in: defaults
+        )
+        XCTAssertTrue(migrated)
+        RideStatsStore.migrateGuestStatsIfNeeded(toUID: "new-apple-uid", baseDirectory: tempRoot)
+        SharedStore.deactivateGuestSession(preserveGuestCache: false, in: defaults)
+        SharedStore.activateUserSession(uid: "new-apple-uid", in: defaults)
+
+        XCTAssertFalse(SharedStore.isGuestSessionActive(in: defaults))
+        XCTAssertEqual(defaults.string(forKey: SharedStore.selectedStationIDKey), "roosevelt")
+        XCTAssertEqual(defaults.string(forKey: SharedStore.distanceUnitKey), "kilometers")
+
+        let upgradedStats = RideStatsStore(
+            baseDirectory: tempRoot,
+            initialUID: "new-apple-uid",
+            defaults: defaults
+        )
+        XCTAssertTrue(upgradedStats.isTrackingEnabled)
+        XCTAssertEqual(upgradedStats.totalTrips, 1)
+
+        // An already-initialized account is never overwritten by guest state.
+        SharedStore.activateGuestSession(in: defaults)
+        defaults.set("capitol-hill", forKey: SharedStore.selectedStationIDKey)
+        SharedStore.persistActiveSessionToUserScope(uid: SharedStore.guestSessionUID, in: defaults)
+        XCTAssertFalse(
+            SharedStore.migrateGuestScopeToSignedInUserIfUninitialized(
+                targetUID: "new-apple-uid",
+                in: defaults
+            )
+        )
+        SharedStore.activateUserSession(uid: "new-apple-uid", in: defaults)
+        XCTAssertEqual(defaults.string(forKey: SharedStore.selectedStationIDKey), "roosevelt")
+    }
+
+    @MainActor
+    func testExitGuestSessionCanPreserveOrClearGuestData() throws {
+        let suiteName = "SoundlyTests.GuestClear.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let auth = AuthManager(defaults: defaults, launchArguments: [])
+        auth.continueAsGuest()
+        defaults.set("westlake", forKey: SharedStore.selectedStationIDKey)
+        SharedStore.persistActiveSessionToUserScope(uid: SharedStore.guestSessionUID, in: defaults)
+
+        // Soft exit returns to sign-in screen while keeping guest cache if they re-enter guest mode.
+        auth.exitGuestSession(clearGuestData: false)
+        XCTAssertEqual(auth.sessionState, .signedOut)
+        XCTAssertNil(defaults.string(forKey: SharedStore.selectedStationIDKey))
+
+        auth.continueAsGuest()
+        XCTAssertEqual(defaults.string(forKey: SharedStore.selectedStationIDKey), "westlake")
+
+        // Full clear purges guest cache permanently.
+        auth.exitGuestSession(clearGuestData: true)
+        XCTAssertEqual(auth.sessionState, .signedOut)
+        auth.continueAsGuest()
+        XCTAssertNil(defaults.string(forKey: SharedStore.selectedStationIDKey))
+    }
+
+    func testGuestProPurchaseClaimsToFirstSignedInAccountAndDoesNotLeakToOtherAccounts() throws {
+        let suiteName = "SoundlyTests.GuestProClaim.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let guestOriginalID: UInt64 = 2_000_000_987_654
+
+        // 1. Unclaimed guest purchase (`appAccountToken == nil`) is active in Guest Mode.
+        XCTAssertTrue(
+            SubscriptionManager.canAccessTransaction(
+                originalID: guestOriginalID,
+                transactionToken: nil,
+                activeFirebaseUID: nil,
+                expectedAccountToken: nil,
+                in: defaults
+            )
+        )
+        XCTAssertNil(SharedStore.claimedOwnerUID(forOriginalTransactionID: guestOriginalID, in: defaults))
+
+        // 2. First signed-in account ("account-a") claims the guest purchase and keeps Pro.
+        let tokenA = ProAccessRules.appAccountToken(forFirebaseUID: "account-a")
+        XCTAssertTrue(
+            SubscriptionManager.canAccessTransaction(
+                originalID: guestOriginalID,
+                transactionToken: nil,
+                activeFirebaseUID: "account-a",
+                expectedAccountToken: tokenA,
+                in: defaults
+            )
+        )
+        XCTAssertEqual(
+            SharedStore.claimedOwnerUID(forOriginalTransactionID: guestOriginalID, in: defaults),
+            "account-a"
+        )
+
+        // 3. Switching to a second free account ("account-b") on the same iPhone stays Free.
+        let tokenB = ProAccessRules.appAccountToken(forFirebaseUID: "account-b")
+        XCTAssertFalse(
+            SubscriptionManager.canAccessTransaction(
+                originalID: guestOriginalID,
+                transactionToken: nil,
+                activeFirebaseUID: "account-b",
+                expectedAccountToken: tokenB,
+                in: defaults
+            )
+        )
+
+        // 4. Returning to Guest Mode after Account A claimed the purchase also stays Free.
+        XCTAssertFalse(
+            SubscriptionManager.canAccessTransaction(
+                originalID: guestOriginalID,
+                transactionToken: nil,
+                activeFirebaseUID: nil,
+                expectedAccountToken: nil,
+                in: defaults
+            )
+        )
+
+        // 5. Signing back into Account A restores Pro access.
+        XCTAssertTrue(
+            SubscriptionManager.canAccessTransaction(
+                originalID: guestOriginalID,
+                transactionToken: nil,
+                activeFirebaseUID: "account-a",
+                expectedAccountToken: tokenA,
+                in: defaults
+            )
+        )
+
+        // 6. Signed-in purchases stamped with `appAccountToken` also never leak into Guest Mode.
+        let signedOriginalID: UInt64 = 2_000_000_111_222
+        XCTAssertFalse(
+            SubscriptionManager.canAccessTransaction(
+                originalID: signedOriginalID,
+                transactionToken: tokenA,
+                activeFirebaseUID: nil,
+                expectedAccountToken: nil,
+                in: defaults
+            )
+        )
+
+        // 7. Deleting Account A releases the claim so an active Apple ID purchase is not permanently orphaned.
+        SharedStore.purgeUserScope(uid: "account-a", in: defaults)
+        XCTAssertNil(SharedStore.claimedOwnerUID(forOriginalTransactionID: guestOriginalID, in: defaults))
+        XCTAssertTrue(
+            SubscriptionManager.canAccessTransaction(
+                originalID: guestOriginalID,
+                transactionToken: nil,
+                activeFirebaseUID: nil,
+                expectedAccountToken: nil,
+                in: defaults
+            )
+        )
     }
 }
 

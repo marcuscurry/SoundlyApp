@@ -389,7 +389,12 @@ struct ContentView: View {
             selectedTransitMethodRawValue = authoritativeValue
         }
         .onChange(of: cloudPreferencesFingerprint) {
-            guard let uid = authManager.currentUser?.uid else { return }
+            guard let uid = authManager.currentUser?.uid else {
+                if authManager.isGuest {
+                    SharedStore.persistActiveSessionToUserScope(uid: SharedStore.guestSessionUID)
+                }
+                return
+            }
             if profileSync.isHydratedForActiveUser {
                 profileSync.noteLocalPreferenceMutation()
             } else {
@@ -510,7 +515,10 @@ struct ContentView: View {
         HapticFeedback.playNotification(type: .success)
         watchStore.markArrivalFeedbackSubmitted(rating: rating)
 
-        guard let uid = authManager.currentUser?.uid else { return }
+        guard let uid = authManager.currentUser?.uid else {
+            feedbackService.showConfirmationToast("Rating noted — sign in anytime to share ETA feedback.")
+            return
+        }
         let isPro = subscriptionManager.isPro
         Task {
             try? await feedbackService.submit(
