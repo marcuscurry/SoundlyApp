@@ -41,7 +41,24 @@ struct SavedRoutesMapCarouselDesign: View {
     @State private var focusedCarouselID: String?
     @State private var programmaticScrollSequence: UInt64 = 0
     @State private var previousActiveRouteIDs: [String] = []
+    @AppStorage(SharedStore.departureAlertLeadMinutesKey, store: SharedStore.defaults)
+    private var departureAlertLeadMinutes = SharedStore.defaultDepartureLeadMinutes
     private var tipStore = OnboardingTipStore.shared
+    private var watchStore = TripWatchStore.shared
+
+    private var hasActiveSavedRouteWatch: Bool {
+        guard let active = watchStore.activeWatch else { return false }
+        if case .savedRoute = active.source {
+            return true
+        }
+        return false
+    }
+
+    private var effectiveDepartureLeadMinutes: Int {
+        SharedStore.allowedDepartureLeadMinutes.contains(departureAlertLeadMinutes)
+            ? departureAlertLeadMinutes
+            : SharedStore.defaultDepartureLeadMinutes
+    }
 
     private var showTrailingAddCard: Bool {
         // Show trailing Add / Pro-Unlock card unless Pro user has reached the 10-route max cap
@@ -218,9 +235,12 @@ struct SavedRoutesMapCarouselDesign: View {
                     if let activeTip = tipStore.activeSavedRoutesTip(
                         hasActiveRoutes: !context.activeRoutes.isEmpty,
                         isPro: context.isPro,
-                        allowWhenEmpty: tipStore.isDismissed(.homeSwipeToWatch)
+                        allowWhenEmpty: tipStore.isDismissed(.homeSwipeToWatch),
+                        hasActiveWatch: hasActiveSavedRouteWatch
                     ) {
-                        if activeTip == .savedRoutesMapAndSwap {
+                        if activeTip == .proLiveActivityPinned || activeTip == .departureLeadTimePrePrompt {
+                            savedRouteWatchLeadTimeBubble(for: activeTip)
+                        } else if activeTip == .savedRoutesMapAndSwap {
                             let hasRoutes = !context.activeRoutes.isEmpty
                             SoundlyGuideBubble(
                                 title: "Saved Routes & Rail Map",
@@ -250,16 +270,65 @@ struct SavedRoutesMapCarouselDesign: View {
                                             + Text(" on a route card anytime to flip origin and destination.")
                                     ),
                                 ],
+                                primaryCTA: hasRoutes
+                                    ? nil
+                                    : GuidePrimaryCTA(
+                                        title: "Create First Route",
+                                        systemImage: "plus.circle.fill",
+                                        action: {
+                                            context.onSelectAdd()
+                                        }
+                                    ),
                                 stepIndex: 4,
                                 totalSteps: SoundlyGuideTip.totalGuidedSteps,
                                 pointerEdge: hasRoutes ? .top : .bottom,
                                 pointerAlignment: hasRoutes ? .trailing : .leading,
                                 actionTitle: "Next",
+                                onBack: {
+                                    tipStore.rewindGuidedTour(from: .savedRoutesMapAndSwap)
+                                },
                                 onSkipTour: {
                                     tipStore.skipFirstTimeGuidedTour()
                                 },
                                 onDismiss: {
                                     tipStore.advanceGuidedTour(from: .savedRoutesMapAndSwap)
+                                }
+                            )
+                        } else if activeTip == .milestoneFirstRoutePlanAndAlerts {
+                            SoundlyGuideBubble(
+                                title: "Plan Ahead & Commute Alerts",
+                                message: "Your saved route is ready! Match future arrival schedules or automate weekday alerts:",
+                                systemImage: "calendar.badge.clock",
+                                highlights: [
+                                    GuideHighlightItem(
+                                        id: "milestone-route-plan",
+                                        systemImage: "calendar.badge.clock",
+                                        title: "Plan (Leave At & Arrive By)",
+                                        detailText: Text("Tap ")
+                                            + Text("Plan").fontWeight(.semibold)
+                                            + Text(" on any route card to match a target time and compare earlier buffer trains.")
+                                    ),
+                                    GuideHighlightItem(
+                                        id: "milestone-route-commute-alerts",
+                                        systemImage: "clock.badge.exclamationmark.fill",
+                                        title: "Recurring Commute Alerts",
+                                        detailText: Text("Schedule automatic weekday “leave now” and delay alerts in ")
+                                            + Text("Settings → Commute Alerts").fontWeight(.semibold)
+                                            + Text(".")
+                                    ),
+                                ],
+                                secondaryAction: GuideSecondaryAction(
+                                    title: "Commute Alerts",
+                                    systemImage: "bell.badge.fill",
+                                    action: {
+                                        tipStore.dismiss(.milestoneFirstRoutePlanAndAlerts)
+                                        tipStore.requestNavigation(.openCommuteAlerts)
+                                    }
+                                ),
+                                pointerEdge: .bottom,
+                                pointerAlignment: .trailing,
+                                onDismiss: {
+                                    tipStore.dismiss(.milestoneFirstRoutePlanAndAlerts)
                                 }
                             )
                         } else if activeTip == .proRoutesAndRideStats {
@@ -365,6 +434,13 @@ struct SavedRoutesMapCarouselDesign: View {
             .padding(.horizontal, 16)
             .padding(.top, 6)
 
+            if let mapWatchTip = tipStore.activeSavedRoutesWatchOverlayTip(hasActiveWatch: hasActiveSavedRouteWatch) {
+                savedRouteWatchLeadTimeBubble(for: mapWatchTip)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
             Spacer(minLength: 12)
 
             if context.activeRoutes.isEmpty {
@@ -463,6 +539,54 @@ struct SavedRoutesMapCarouselDesign: View {
         .onChange(of: focusedCarouselID) { _, newValue in
             if newValue != nil {
                 HapticFeedback.playImpact(style: .light)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func savedRouteWatchLeadTimeBubble(for tip: SoundlyGuideTip) -> some View {
+        let isDedicatedLeadPrompt = (tip == .departureLeadTimePrePrompt)
+        let leadMins = effectiveDepartureLeadMinutes
+        SoundlyGuideBubble(
+            title: isDedicatedLeadPrompt
+                ? "\(leadMins)m Departure Alert Scheduled"
+                : "Pinned to Dynamic Island · \(leadMins)m Alert",
+            messageText: isDedicatedLeadPrompt
+                ? Text("Soundly notifies you ")
+                    + Text("\(leadMins) min").fontWeight(.semibold)
+                    + Text(" before departure. Tune ")
+                    + Text("2m / 5m / 10m / 15m").fontWeight(.semibold)
+                    + Text(" lead time anytime in Settings → Alerts & Permissions.")
+                : Text("Live countdown active on your Lock Screen & Dynamic Island, with a ")
+                    + Text("\(leadMins)m").fontWeight(.semibold)
+                    + Text(" “Leave Soon” alert (tune ")
+                    + Text("2m / 5m / 10m / 15m").fontWeight(.semibold)
+                    + Text(" in Settings → Alerts & Permissions)."),
+            systemImage: "bell.badge.fill",
+            tint: Color(red: 0.14, green: 0.62, blue: 0.42),
+            secondaryAction: GuideSecondaryAction(
+                title: "Tune Lead Time",
+                systemImage: "slider.horizontal.3",
+                action: {
+                    tipStore.dismiss(.proLiveActivityPinned)
+                    tipStore.dismiss(.departureLeadTimePrePrompt)
+                    tipStore.requestNavigation(.openAlertsAndPermissions)
+                }
+            ),
+            pointerEdge: .none,
+            onDismiss: {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                    tipStore.dismiss(.proLiveActivityPinned)
+                    tipStore.dismiss(.departureLeadTimePrePrompt)
+                }
+            }
+        )
+        .task {
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                tipStore.dismiss(.proLiveActivityPinned)
+                tipStore.dismiss(.departureLeadTimePrePrompt)
             }
         }
     }

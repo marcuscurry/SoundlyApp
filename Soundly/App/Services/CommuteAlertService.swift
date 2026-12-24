@@ -160,9 +160,7 @@ enum CommuteAlertService {
                 continue
             }
 
-            let matching = arrivals.filter {
-                route.transitMethod.matches(routeShortName: $0.routeLabel) && $0.routeDirection == plan.direction
-            }
+            let matching = plan.matchingArrivals(from: arrivals)
             guard let usual = CommuteAlertPlanner.usualTrain(in: matching, near: trainDate) else { continue }
 
             let delay = CommuteAlertPlanner.delayMinutes(for: usual)

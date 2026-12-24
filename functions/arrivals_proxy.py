@@ -30,7 +30,12 @@ from datetime import datetime, timedelta, timezone
 
 FRESH_TTL_SECONDS = 6
 L2_FRESH_TTL_SECONDS = 8
+L2_WRITE_MIN_INTERVAL_SECONDS = 30
 STALE_FALLBACK_MAX_SECONDS = 180
+
+CANONICAL_MINUTES_BEFORE = 2
+CANONICAL_SHORT_MINUTES_AFTER = 60
+CANONICAL_LONG_MINUTES_AFTER = 120
 
 # Strict allowlist for OneBusAway stop IDs (e.g. `40_990003`, `40_N23-T1`, `1_75403`).
 # Blocks `../` path traversal into other authenticated OneBusAway endpoints and prevents cache stuffing.
@@ -42,6 +47,20 @@ def is_valid_stop_id(stop_id: str | None) -> bool:
     if not isinstance(stop_id, str):
         return False
     return STOP_ID_PATTERN.fullmatch(stop_id) is not None
+
+
+def canonicalize_window(minutes_before: int, minutes_after: int) -> tuple[int, int]:
+    """Snap query horizon params into 2 canonical cache buckets per stop (`(2, 60)` or `(2, 120)`).
+
+    Prevents cache-key fragmentation from dynamic client countdown horizons (e.g. 67m, 66m, 73m)
+    and blocks external query-param cache-busting attacks against the upstream OneBusAway API key.
+    """
+    snapped_after = (
+        CANONICAL_SHORT_MINUTES_AFTER
+        if minutes_after <= CANONICAL_SHORT_MINUTES_AFTER
+        else CANONICAL_LONG_MINUTES_AFTER
+    )
+    return (CANONICAL_MINUTES_BEFORE, snapped_after)
 
 
 def redact_secrets(text: str, secret: str = "") -> str:
@@ -126,6 +145,8 @@ def _store_l1(
         "created_at": created_at,
         "observed_at_ms": observed_at_ms,
         "body": body,
+        "l2_synced_at": existing.get("l2_synced_at", 0.0) if existing else 0.0,
+        "l2_observed_ms": existing.get("l2_observed_ms", 0) if existing else 0,
     }
     if eta_model_version:
         entry["eta_model_version"] = eta_model_version
@@ -169,20 +190,25 @@ def write_l2_cache_monotonic(
     fetched_at: float,
     observed_at_ms: int,
     fs_client=None,
-) -> None:
+    known_l2_observed_ms: int = 0,
+) -> bool:
     """Fail-open monotonic write to Firestore `transit_cache/{doc_id}`."""
     if fs_client is None and not is_firestore_cache_enabled():
-        return
+        return False
     try:
         client = fs_client or _get_firestore_client()
         doc_ref = client.collection(FIRESTORE_TRANSIT_CACHE_COLLECTION).document(
             _cache_doc_id(cache_key)
         )
-        existing_snap = doc_ref.get()
-        if existing_snap.exists:
-            existing_obs = int((existing_snap.to_dict() or {}).get("observed_at_ms") or 0)
-            if existing_obs > observed_at_ms:
-                return
+        if known_l2_observed_ms > 0:
+            if known_l2_observed_ms > observed_at_ms:
+                return False
+        else:
+            existing_snap = doc_ref.get()
+            if existing_snap.exists:
+                existing_obs = int((existing_snap.to_dict() or {}).get("observed_at_ms") or 0)
+                if existing_obs > observed_at_ms:
+                    return False
 
         compressed = gzip.compress(body.encode("utf-8"), compresslevel=6)
         ttl_expires_at = datetime.fromtimestamp(fetched_at, tz=timezone.utc) + timedelta(hours=24)
@@ -197,8 +223,10 @@ def write_l2_cache_monotonic(
                 "payload_gzip": compressed,
             }
         )
+        return True
     except Exception as exc:
         print(f"get_arrivals l2_write_skip error={type(exc).__name__}", flush=True)
+        return False
 
 
 def synthesize_l3_static_fallback(
@@ -347,23 +375,28 @@ def resolve_arrivals(
                 ),
             )
 
-        # Tier 2: Check shared Firestore L2 cache across Cloud Run instances.
-        cached_l2 = read_l2_cache(cache_key, fs_client=fs_client)
-        if cached_l2:
-            cached_l1 = _store_l1(
-                l1_cache,
-                cache_key,
-                cached_l2["body"],
-                cached_l2["created_at"],
-                cached_l2["observed_at_ms"],
-            )
-            if (now - cached_l2["created_at"] < L2_FRESH_TTL_SECONDS) and _meets_monotonic(cached_l2):
-                print(f"get_arrivals l2_cache_hit stop_id={stop_id}", flush=True)
-                return (
+        # Tier 2: Check shared Firestore L2 cache only when L1 is cold or older than L2's fresh window
+        # (avoids redundant Firestore reads every 6s on an already-warm container).
+        cached_l2 = None
+        if cached_l1 is None or (now - cached_l1["created_at"] >= L2_FRESH_TTL_SECONDS):
+            cached_l2 = read_l2_cache(cache_key, fs_client=fs_client)
+            if cached_l2:
+                cached_l1 = _store_l1(
+                    l1_cache,
+                    cache_key,
                     cached_l2["body"],
-                    200,
-                    _headers("L2_FRESH", cached_l2["observed_at_ms"], cached_l2["created_at"]),
+                    cached_l2["created_at"],
+                    cached_l2["observed_at_ms"],
                 )
+                cached_l1["l2_synced_at"] = cached_l2["created_at"]
+                cached_l1["l2_observed_ms"] = cached_l2["observed_at_ms"]
+                if (now - cached_l2["created_at"] < L2_FRESH_TTL_SECONDS) and _meets_monotonic(cached_l2):
+                    print(f"get_arrivals l2_cache_hit stop_id={stop_id}", flush=True)
+                    return (
+                        cached_l2["body"],
+                        200,
+                        _headers("L2_FRESH", cached_l2["observed_at_ms"], cached_l2["created_at"]),
+                    )
 
         # Tier 3a: Fetch live from OneBusAway.
         encoded_stop_id = urllib.parse.quote(stop_id, safe="")
@@ -416,13 +449,19 @@ def resolve_arrivals(
                 observed_ms,
                 eta_model_version=applied_eta_model,
             )
-            write_l2_cache_monotonic(
-                cache_key,
-                winner["body"],
-                winner["created_at"],
-                winner["observed_at_ms"],
-                fs_client=fs_client,
-            )
+            last_l2_sync = winner.get("l2_synced_at", 0.0)
+            if (last_l2_sync <= 0.0) or (winner["created_at"] - last_l2_sync >= L2_WRITE_MIN_INTERVAL_SECONDS):
+                wrote_l2 = write_l2_cache_monotonic(
+                    cache_key,
+                    winner["body"],
+                    winner["created_at"],
+                    winner["observed_at_ms"],
+                    fs_client=fs_client,
+                    known_l2_observed_ms=winner.get("l2_observed_ms", 0),
+                )
+                if wrote_l2:
+                    winner["l2_synced_at"] = winner["created_at"]
+                    winner["l2_observed_ms"] = winner["observed_at_ms"]
             print(f"get_arrivals success stop_id={stop_id} elapsed_ms={elapsed_ms}", flush=True)
             return (
                 winner["body"],
@@ -441,6 +480,8 @@ def resolve_arrivals(
             )
 
         # Tier 3b (AP Partition Tolerance): Serve Stale-While-Revalidate L1/L2 up to 180s old!
+        if cached_l1 is None and cached_l2 is None:
+            cached_l2 = read_l2_cache(cache_key, fs_client=fs_client)
         best_stale = cached_l1 or cached_l2
         if best_stale and (now - best_stale["created_at"] <= STALE_FALLBACK_MAX_SECONDS):
             print(f"get_arrivals stale_fallback_hit stop_id={stop_id}", flush=True)

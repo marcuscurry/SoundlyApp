@@ -76,8 +76,8 @@ struct SoundlyProPaywallView: View {
     private let proFeatures: [FeatureRowItem] = [
         FeatureRowItem(
             id: "widgets",
-            title: "Home Screen Widgets",
-            subtitle: "Small & Medium dual-direction Link countdowns at a glance.",
+            title: "Home Screen Meridian Widgets",
+            subtitle: "Small, Medium & interactive 3-station widgets with custom train styles.",
             systemImage: "square.grid.2x2.fill",
             tint: .blue
         ),
@@ -101,13 +101,6 @@ struct SoundlyProPaywallView: View {
             subtitle: "Per-station visits, boards, deboards, and chronological on-device ride history.",
             systemImage: "chart.bar.xaxis",
             tint: .purple
-        ),
-        FeatureRowItem(
-            id: "power",
-            title: "Custom Light & Dark Themes",
-            subtitle: "Lock Soundly into crisp Light or OLED-friendly Dark appearance overrides.",
-            systemImage: "circle.lefthalf.filled",
-            tint: .teal
         ),
     ]
 
@@ -218,8 +211,13 @@ struct SoundlyProPaywallView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            ProPassMeridianWidgetVisual(isCompact: true)
+                .padding(.top, 2)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
-        .padding(22)
+        .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             LinearGradient(
@@ -472,7 +470,7 @@ struct SoundlyProPaywallView: View {
                     .font(.headline)
             }
 
-            Text("You permanently own Soundly Pro on this Apple Account—including all Home Screen widgets, Live Activities, unlimited saved routes, and future Pro commuter perks.")
+            Text("You permanently own Soundly Pro on this Apple Account—including all Home Screen Meridian widgets, up to 10 custom-emoji saved routes, 5s Turbo Refresh, Station Leaderboard, and future Pro commuter perks.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 
@@ -547,14 +545,10 @@ struct SoundlyProPaywallView: View {
                 .multilineTextAlignment(.center)
 
             HStack(spacing: 16) {
-                if let termsURL = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/") {
-                    Link("Terms of Use (EULA)", destination: termsURL)
-                        .font(.caption2.weight(.semibold))
-                }
-                if let privacyURL = URL(string: "https://soundly.rozar.net/privacy") {
-                    Link("Privacy Policy", destination: privacyURL)
-                        .font(.caption2.weight(.semibold))
-                }
+                Link("Terms of Use (EULA)", destination: ReleaseInfo.termsOfUseURL)
+                    .font(.caption2.weight(.semibold))
+                Link("Privacy Policy", destination: ReleaseInfo.privacyPolicyURL)
+                    .font(.caption2.weight(.semibold))
             }
         }
         .frame(maxWidth: .infinity)

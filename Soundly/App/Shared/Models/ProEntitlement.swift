@@ -198,7 +198,7 @@ enum PaywallEntryTrigger: String, Identifiable, Equatable, Sendable {
         case .customRouteIcons:
             return "Custom Route Icons & Emojis"
         case .turboRefresh:
-            return "5s & 10s Turbo Refresh"
+            return "5s Turbo Refresh"
         case .appearance:
             return "Custom Light & Dark Themes"
         case .rideStats:
@@ -225,7 +225,7 @@ enum PaywallEntryTrigger: String, Identifiable, Equatable, Sendable {
         case .rideStats:
             return "Unlock per-station visit, board, and deboard breakdowns plus your full on-device Link ride history."
         case .widgetDeepLink:
-            return "Check northbound and southbound trains right from your Home Screen without opening the app."
+            return "Check northbound and southbound trains or switch across up to 3 stations live from your Home Screen."
         case .settingsBanner, .accountBadge:
             return "Built for daily Puget Sound commuters—unlock widgets, up to 10 saved routes, Turbo Refresh, and rider stats."
         }

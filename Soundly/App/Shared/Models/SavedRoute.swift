@@ -74,6 +74,23 @@ nonisolated struct SavedRoute: Identifiable, Codable, Hashable, Sendable {
         TransitStation.stationPair(id: destinationStationID)
     }
 
+    /// True when both origin and destination stations are served by both the 1 Line and 2 Line
+    /// (the shared Lynnwood City Center ↔ International District/Chinatown corridor).
+    var isSharedCorridor: Bool {
+        guard let origin = originStation,
+              let destination = destinationStation,
+              origin.id != destination.id else {
+            return false
+        }
+        return origin.isOnLine1 && origin.isOnLine2 && destination.isOnLine1 && destination.isOnLine2
+    }
+
+    /// Effective transit method for fetching and matching arrivals: `.allRail` (both 1 & 2 Line)
+    /// when both stops are on the shared corridor, otherwise the route's single `transitMethod`.
+    var effectiveArrivalMethod: TransitMethod {
+        isSharedCorridor ? .allRail : transitMethod
+    }
+
     /// Converts stored route choices into the concrete stop and direction needed for live arrivals.
     @MainActor
     var plan: SavedRoutePlan? {
@@ -214,13 +231,16 @@ struct SavedRoutePlan: Hashable {
     let rideMinutes: Int
 
     init?(route: SavedRoute) {
-        // A valid plan needs two known stations on the same line.
-        guard route.transitMethod != .allRail,
+        // A valid plan needs two known stations on the same line (or on the shared 1 & 2 Line corridor).
+        let planningMethod: TransitMethod = (route.transitMethod == .allRail && route.isSharedCorridor)
+            ? .line1
+            : route.transitMethod
+        guard planningMethod != .allRail,
               let origin = route.originStation,
               let destination = route.destinationStation,
               origin.id != destination.id,
-              let originIndex = TransitStation.stationPairs(for: route.transitMethod).firstIndex(where: { $0.id == origin.id }),
-              let destinationIndex = TransitStation.stationPairs(for: route.transitMethod).firstIndex(where: { $0.id == destination.id }) else {
+              let originIndex = TransitStation.stationPairs(for: planningMethod).firstIndex(where: { $0.id == origin.id }),
+              let destinationIndex = TransitStation.stationPairs(for: planningMethod).firstIndex(where: { $0.id == destination.id }) else {
             // Returning nil from an initializer means "this route cannot form a plan."
             return nil
         }
@@ -240,19 +260,32 @@ struct SavedRoutePlan: Hashable {
             originStopID = origin.southboundStop.stopID
         }
 
-        rideMinutes = Self.estimatedRideMinutes(from: originIndex, to: destinationIndex, method: route.transitMethod)
+        rideMinutes = Self.estimatedRideMinutes(from: originIndex, to: destinationIndex, method: planningMethod)
     }
 
     var directionTitle: String {
         // Convert internal direction enum values into user-facing text.
+        let displayMethod = route.effectiveArrivalMethod
         switch direction {
         case .primary:
-            return route.transitMethod.primaryDirectionTitle
+            return displayMethod.primaryDirectionTitle
         case .secondary:
-            return route.transitMethod.secondaryDirectionTitle
+            return displayMethod.secondaryDirectionTitle
         case .unknown:
             return "Direction unavailable"
         }
+    }
+
+    /// Returns true when `arrival` serves this route's corridor (both 1 & 2 Line on shared segments,
+    /// or the route's single selected line otherwise) in the required direction of travel.
+    nonisolated func matchesArrival(_ arrival: Arrival) -> Bool {
+        route.effectiveArrivalMethod.matches(routeShortName: arrival.routeLabel)
+            && arrival.routeDirection == direction
+    }
+
+    /// Filters stop arrivals down to trains that serve this route's origin-to-destination trip.
+    nonisolated func matchingArrivals(from arrivals: [Arrival]) -> [Arrival] {
+        arrivals.filter { matchesArrival($0) }
     }
 
     /// Combines the selected next train with the route's ride-time estimate.

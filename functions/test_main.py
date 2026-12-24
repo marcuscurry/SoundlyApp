@@ -138,7 +138,7 @@ class GetArrivalsTests(unittest.TestCase):
         self.assertEqual(response.status, 503)
         self.assertNotIn("API key", response.body)
 
-    def test_success_passes_window_params_and_caches_response(self):
+    def test_success_snaps_window_params_into_canonical_buckets_and_shares_cache(self):
         upstream_response = Mock()
         upstream_response.text = '{"currentTime": 1795389500000, "data": {"entry": {"arrivalsAndDepartures": []}}}'
         upstream_response.raise_for_status.return_value = None
@@ -146,16 +146,85 @@ class GetArrivalsTests(unittest.TestCase):
         with patch.dict(main.os.environ, {"OBA_API_KEY": "test-key"}, clear=True), \
             patch.object(main.https_fn, "Response", FakeResponse), \
             patch.object(main.requests, "get", return_value=upstream_response) as mock_get:
-            first_response = main.get_arrivals(FakeRequest({"stopId": "40_990003", "minutesAfter": "75"}))
-            second_response = main.get_arrivals(FakeRequest({"stopId": "40_990003", "minutesAfter": "75"}))
+            # 75m and 110m (> 60m) + arbitrary minutesBefore values both snap to `(2, 120)` and share L1!
+            first_response = main.get_arrivals(
+                FakeRequest({"stopId": "40_990003", "minutesBefore": "0", "minutesAfter": "75"})
+            )
+            second_response = main.get_arrivals(
+                FakeRequest({"stopId": "40_990003", "minutesBefore": "17", "minutesAfter": "110"})
+            )
+            # Standard <= 60m requests (e.g. 45m, default 60m) all snap to `(2, 60)` and share L1!
+            short_first = main.get_arrivals(
+                FakeRequest({"stopId": "40_990003", "minutesBefore": "1", "minutesAfter": "45"})
+            )
+            short_second = main.get_arrivals(FakeRequest({"stopId": "40_990003"}))
 
         self.assertEqual(first_response.status, 200)
         self.assertEqual(first_response.headers.get("X-Soundly-Source"), "UPSTREAM_LIVE")
         self.assertEqual(second_response.status, 200)
         self.assertEqual(second_response.headers.get("X-Soundly-Source"), "L1_FRESH")
-        self.assertEqual(mock_get.call_count, 1)
-        self.assertEqual(mock_get.call_args.kwargs["params"]["minutesBefore"], 0)
-        self.assertEqual(mock_get.call_args.kwargs["params"]["minutesAfter"], 75)
+        self.assertEqual(short_first.headers.get("X-Soundly-Source"), "UPSTREAM_LIVE")
+        self.assertEqual(short_second.headers.get("X-Soundly-Source"), "L1_FRESH")
+        self.assertEqual(mock_get.call_count, 2)
+        self.assertEqual(mock_get.call_args_list[0].kwargs["params"]["minutesBefore"], 2)
+        self.assertEqual(mock_get.call_args_list[0].kwargs["params"]["minutesAfter"], 120)
+        self.assertEqual(mock_get.call_args_list[1].kwargs["params"]["minutesBefore"], 2)
+        self.assertEqual(mock_get.call_args_list[1].kwargs["params"]["minutesAfter"], 60)
+
+    def test_l2_firestore_writes_throttled_while_l1_refreshes_every_6s(self):
+        fs = FakeFirestoreClient()
+        set_calls = 0
+        orig_collection = fs.collection
+
+        class CountingDocRef(FakeFirestoreDocRef):
+            def set(self, data):
+                nonlocal set_calls
+                set_calls += 1
+                super().set(data)
+
+        class CountingCollection(FakeFirestoreCollection):
+            def document(self, doc_id):
+                return CountingDocRef(self._store, doc_id)
+
+        fs.collection = lambda name: CountingCollection(fs.collections.setdefault(name, {}))
+        l1 = {}
+
+        def make_resp(ts_ms):
+            r = Mock(text=f'{{"currentTime": {ts_ms}, "data": {{"entry": {{"arrivalsAndDepartures": []}}}}}}')
+            r.raise_for_status.return_value = None
+            return r
+
+        req_mod = types.SimpleNamespace(
+            get=Mock(
+                side_effect=[
+                    make_resp(1_000_000),
+                    make_resp(1_007_000),
+                    make_resp(1_015_000),
+                    make_resp(1_032_000),
+                ]
+            ),
+            RequestException=Exception,
+        )
+
+        # t=0s (writes L2 #1), t=7s (L1 refresh only), t=15s (L1 refresh only), t=32s (>=30s -> writes L2 #2)
+        for t_sec in (100.0, 107.0, 115.0, 132.0):
+            _, status, headers = arrivals_proxy.resolve_arrivals(
+                stop_id="40_990003",
+                minutes_before=2,
+                minutes_after=60,
+                min_observed_at_ms=0,
+                api_key="k",
+                l1_cache=l1,
+                requests_module=req_mod,
+                fs_client=fs,
+                now_fn=lambda t=t_sec: t,
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(headers["X-Soundly-Source"], "UPSTREAM_LIVE")
+
+        self.assertEqual(req_mod.get.call_count, 4)
+        self.assertEqual(set_calls, 2)
+        fs.collection = orig_collection
 
     def test_single_flight_coalesces_concurrent_requests_to_one_upstream_call(self):
         call_counter = 0

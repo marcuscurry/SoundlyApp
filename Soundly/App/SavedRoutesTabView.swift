@@ -119,15 +119,6 @@ struct SavedRouteCard: View {
     @State private var selectedPriorTrainKey: String?
     @State private var swapIconRotation: Double = 0
 
-    private var shortLineNumber: String {
-        switch route.transitMethod {
-        case .line2:
-            return "2"
-        case .line1, .allRail:
-            return "1"
-        }
-    }
-
     private var rideMinutes: Int {
         estimate?.rideMinutes ?? route.plan?.rideMinutes ?? 0
     }
@@ -180,11 +171,7 @@ struct SavedRouteCard: View {
 
                         Button(action: onTapCard) {
                             HStack(spacing: 6) {
-                                Text(shortLineNumber)
-                                    .font(.system(size: 11, weight: .heavy, design: .rounded))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 20, height: 20)
-                                    .background(routeLineColor, in: Circle())
+                                SavedRouteLineRoundel(route: route)
 
                                 if displaySymbol != .default {
                                     switch displaySymbol.kind {
@@ -267,6 +254,13 @@ struct SavedRouteCard: View {
                                         Image(systemName: "bell.badge.fill")
                                             .font(.system(size: 9, weight: .bold))
                                     }
+                                    if route.isSharedCorridor {
+                                        ArrivalMiniLineBadge(
+                                            arrival: train,
+                                            fallbackMethod: route.transitMethod,
+                                            isHighlightedOnDarkFill: isWatched
+                                        )
+                                    }
                                     Text(chipLabel)
                                         .font(.caption.weight(.bold))
                                         .monospacedDigit()
@@ -276,7 +270,7 @@ struct SavedRouteCard: View {
                                         .animation(.smooth(duration: 0.28), value: chipLabel)
                                 }
                                 .foregroundStyle(isWatched ? .white : .primary)
-                                .padding(.horizontal, 9)
+                                .padding(.horizontal, route.isSharedCorridor ? 7.5 : 9)
                                 .padding(.vertical, 4.5)
                                 .background(
                                     isWatched
@@ -288,7 +282,7 @@ struct SavedRouteCard: View {
                             }
                             .buttonStyle(.plain)
                             .disabled(!isEstimateFreshForRoute)
-                            .accessibilityLabel("Watch train in \(chipLabel)")
+                            .accessibilityLabel("Watch \((train.transitMethod ?? route.transitMethod).rawValue) train in \(chipLabel)")
                         }
                     }
                     .fixedSize(horizontal: true, vertical: false)
@@ -403,6 +397,10 @@ struct SavedRouteCard: View {
             let destTime = heroTrain.effectiveArrivalDate.addingTimeInterval(Double(rideMinutes * 60))
             let etaStr = "ETA \(destTime.formatted(date: .omitted, time: .shortened))"
             let isWatched = isEstimateFreshForRoute && watchStore.isWatchingSavedRouteArrival(heroTrain, route: route)
+            let heroMethod = heroTrain.transitMethod ?? route.transitMethod
+            let heroColor = route.isSharedCorridor
+                ? SeattleTransitMapCanvas.lineColor(for: heroMethod)
+                : routeLineColor
 
             Button {
                 guard isEstimateFreshForRoute else { return }
@@ -425,7 +423,7 @@ struct SavedRouteCard: View {
                             .monospacedDigit()
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
-                            .foregroundStyle(isWatched ? .white : routeLineColor)
+                            .foregroundStyle(isWatched ? .white : heroColor)
                             .contentTransition(.numericText())
                             .animation(.smooth(duration: 0.28), value: waitStr)
                     }
@@ -451,7 +449,7 @@ struct SavedRouteCard: View {
             }
             .buttonStyle(.plain)
             .disabled(!isEstimateFreshForRoute)
-            .accessibilityLabel("\(waitStr), \(etaStr). Tap to toggle departure alert.")
+            .accessibilityLabel("\(heroMethod.rawValue) in \(waitStr), \(etaStr). Tap to toggle departure alert.")
         } else {
             Button(action: onTapCard) {
                 Image(systemName: isLoading ? "clock.arrow.circlepath" : "clock.badge.exclamationmark")
@@ -709,12 +707,28 @@ private struct SavedRouteEditorView: View {
 
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
-                        Text(transitMethod.rawValue)
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(routeLineColor, in: Capsule())
+                        if previewRoute?.isSharedCorridor == true {
+                            Text("1 Line")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color(red: 0.18, green: 0.58, blue: 0.16), in: Capsule())
+
+                            Text("2 Line")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color(red: 0.0, green: 0.52, blue: 0.78), in: Capsule())
+                        } else {
+                            Text(transitMethod.rawValue)
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(routeLineColor, in: Capsule())
+                        }
 
                         if let directionTitle = previewRoute?.plan?.directionTitle {
                             Text(directionTitle)
@@ -763,7 +777,7 @@ private struct SavedRouteEditorView: View {
                 Spacer()
                 if originStation?.isOnLine1 == true && originStation?.isOnLine2 == true,
                    destinationStation?.isOnLine1 == true && destinationStation?.isOnLine2 == true {
-                    Text("Shared 1 & 2 Line segment")
+                    Text("Includes 1 & 2 Line trains")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(routeLineColor)
                 }

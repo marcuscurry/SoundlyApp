@@ -200,6 +200,8 @@ final class TripWatchStore {
         cancelActiveWatch()
 
         let requestID = "soundly-watch-\(route.id)-\(arrival.stableWatchKey)"
+        let resolvedMethod = arrival.transitMethod ?? route.transitMethod
+        let resolvedLineLabel = resolvedMethod.rawValue
         let now = Date.now
         activeWatch = ActiveWatch(
             source: .savedRoute(routeID: route.id, routeSignature: route.stateSignature),
@@ -207,7 +209,7 @@ final class TripWatchStore {
             notificationRequestID: requestID,
             headerTitle: route.title,
             boardingStationName: route.originStationID,
-            lineLabel: route.transitMethod.rawValue,
+            lineLabel: resolvedLineLabel,
             arrivalDate: arrival.clampedArrivalDate(now: now),
             watchedArrival: arrival,
             boardingObservedAt: arrival.isShowingBoarding(atStationNamed: route.originStationID, now: now) ? now : nil
@@ -218,7 +220,7 @@ final class TripWatchStore {
 
         RideStatsStore.shared.attachWatchedTrainHint(
             boardingStationID: route.originStationID,
-            method: route.transitMethod,
+            method: resolvedMethod,
             destinationStationID: route.destinationStationID
         )
 
@@ -532,6 +534,7 @@ final class TripWatchStore {
             isRealtimePredicted: snapshot.context.isRealtimePredicted
         )
         recordPromptedTrainID(refreshedContext.id)
+        OnboardingTipStore.shared.unlockMilestone(.firstWatchedTrainCompleted)
         feedbackConfirmationDismissTask?.cancel()
         submittedArrivalFeedbackRating = nil
         pendingArrivalFeedback = refreshedContext
@@ -581,6 +584,7 @@ final class TripWatchStore {
             return
         }
         recordPromptedTrainID(context.id)
+        OnboardingTipStore.shared.unlockMilestone(.firstWatchedTrainCompleted)
         feedbackConfirmationDismissTask?.cancel()
         submittedArrivalFeedbackRating = nil
         pendingArrivalFeedback = context
@@ -778,6 +782,10 @@ final class TripWatchStore {
         isPro: Bool
     ) async {
         let center = UNUserNotificationCenter.current()
+        let priorStatus = await center.notificationSettings().authorizationStatus
+        if priorStatus == .notDetermined {
+            OnboardingTipStore.shared.unlockMilestone(.firstWatchNotificationRequested)
+        }
         let granted = (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
 
         guard activeWatch?.notificationRequestID == requestID else { return }
@@ -820,6 +828,10 @@ final class TripWatchStore {
         isPro: Bool
     ) async {
         let center = UNUserNotificationCenter.current()
+        let priorStatus = await center.notificationSettings().authorizationStatus
+        if priorStatus == .notDetermined {
+            OnboardingTipStore.shared.unlockMilestone(.firstWatchNotificationRequested)
+        }
         let granted = (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
 
         // Verify this exact watch is still active after the async authorization hop
@@ -833,10 +845,11 @@ final class TripWatchStore {
         center.removePendingNotificationRequests(withIdentifiers: [requestID])
 
         let leadMinutes = SharedStore.effectiveDepartureAlertLeadMinutes(in: defaults)
+        let resolvedLineLabel = (arrival.transitMethod ?? route.transitMethod).rawValue
         guard let plan = Self.makeDepartureNotificationPlan(
             headerTitle: route.title,
             boardingStationName: route.originStationID,
-            lineLabel: route.transitMethod.rawValue,
+            lineLabel: resolvedLineLabel,
             arrival: arrival,
             leadMinutes: leadMinutes
         ) else {

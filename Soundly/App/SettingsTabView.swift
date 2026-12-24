@@ -356,7 +356,7 @@ struct SettingsTabView: View {
 
                             Text(
                                 subscriptionManager.isPro
-                                    ? "Widgets, Turbo Refresh & unlimited routes active"
+                                    ? "Widgets, Turbo Refresh & up to 10 routes active"
                                     : "Widgets, more routes & 5s Turbo Refresh"
                             )
                             .font(.caption2)
@@ -1363,6 +1363,7 @@ struct AboutAndLegalSettingsView: View {
     @State private var isShowingManageSubscriptions = false
     @State private var isShowingOfferCodeRedemption = false
     @State private var didReplayTutorials = false
+    @State private var didPresentWhatsNew = false
 
     private var hasActiveAutoRenewingPlan: Bool {
         subscriptionManager.storeKitPlan.isAutoRenewingSubscription || subscriptionManager.hasActiveAutoRenewingSubscription
@@ -1594,6 +1595,48 @@ struct AboutAndLegalSettingsView: View {
                         }
                         .buttonStyle(.plain)
 
+                        Divider().padding(.leading, 60)
+
+                        Button {
+                            HapticFeedback.playImpact(style: .light)
+                            tipStore.presentWhatsNewCard(jumpToHome: true)
+                            withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                                didPresentWhatsNew = true
+                            }
+                        } label: {
+                            HStack(spacing: 14) {
+                                SettingsIconBadge(systemImage: "sparkles", tint: .teal)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("What's New in \(ReleaseInfo.shortVersionLabel)")
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Text(
+                                        didPresentWhatsNew
+                                            ? "Opened What's New card on Home"
+                                            : "Explore Plan Ahead, Commute Alerts, and Ride Stats"
+                                    )
+                                    .font(.caption)
+                                    .foregroundStyle(didPresentWhatsNew ? Color.green : Color.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer()
+                                if didPresentWhatsNew {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.green)
+                                } else {
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 13)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
                         if subscriptionManager.isPro {
                             Divider().padding(.leading, 60)
 
@@ -1748,19 +1791,45 @@ private struct DebugSettingsView: View {
                     VStack(spacing: 0) {
                         Button {
                             HapticFeedback.playNotification(type: .success)
-                            OnboardingTipStore.shared.resetAllGuides(includeProWelcomeSheet: true)
+                            OnboardingTipStore.shared.resetAllGuides(
+                                includeProWelcomeSheet: true,
+                                resetMilestones: true,
+                                resetWhatsNew: true
+                            )
                         } label: {
                             HStack(spacing: 14) {
                                 SettingsIconBadge(systemImage: "sparkles.rectangle.stack.fill", tint: .teal)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("Reset All Guides & Pro Sheet")
+                                    Text("Reset All Guides, Milestones & What's New")
                                         .font(.body.weight(.medium))
                                         .foregroundStyle(.primary)
-                                    Text("Dismissed: \(OnboardingTipStore.shared.completedGuideCount)/\(SoundlyGuideTip.allCases.count) · Pro Pass Seen: \(OnboardingTipStore.shared.hasSeenProWelcomeSheet ? "Yes" : "No")")
+                                    Text("Dismissed: \(OnboardingTipStore.shared.completedGuideCount)/\(SoundlyGuideTip.allCases.count) · Milestones: \(OnboardingTipStore.shared.unlockedMilestones.count) · Pro Pass Seen: \(OnboardingTipStore.shared.hasSeenProWelcomeSheet ? "Yes" : "No")")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 13)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Divider().padding(.leading, 60)
+
+                        Button {
+                            HapticFeedback.playImpact(style: .light)
+                            OnboardingTipStore.shared.presentWhatsNewCard(jumpToHome: true)
+                        } label: {
+                            HStack(spacing: 14) {
+                                SettingsIconBadge(systemImage: "sparkles", tint: .indigo)
+                                Text("Preview What's New Card on Home")
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: "arrow.up.forward.app")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 13)

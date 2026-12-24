@@ -14,9 +14,9 @@ OBA_API_KEY = SecretParam("OBA_API_KEY")
 
 CACHE_TTL_SECONDS = arrivals_proxy.FRESH_TTL_SECONDS
 REQUEST_TIMEOUT_SECONDS = 8
-DEFAULT_MINUTES_BEFORE = 0
-DEFAULT_MINUTES_AFTER = 60
-MAX_MINUTES_AFTER = 120
+DEFAULT_MINUTES_BEFORE = arrivals_proxy.CANONICAL_MINUTES_BEFORE
+DEFAULT_MINUTES_AFTER = arrivals_proxy.CANONICAL_SHORT_MINUTES_AFTER
+MAX_MINUTES_AFTER = arrivals_proxy.CANONICAL_LONG_MINUTES_AFTER
 _CACHE = {}
 
 
@@ -69,8 +69,12 @@ def get_arrivals(req: https_fn.Request) -> https_fn.Response:
         print("get_arrivals configuration_error missing_oba_key", flush=True)
         return _json_response('{"error": "Live arrivals are temporarily unavailable"}', 503)
 
-    minutes_before = _int_arg(req, "minutesBefore", DEFAULT_MINUTES_BEFORE, 0, 30)
-    minutes_after = _int_arg(req, "minutesAfter", DEFAULT_MINUTES_AFTER, 1, MAX_MINUTES_AFTER)
+    raw_minutes_before = _int_arg(req, "minutesBefore", DEFAULT_MINUTES_BEFORE, 0, 30)
+    raw_minutes_after = _int_arg(req, "minutesAfter", DEFAULT_MINUTES_AFTER, 1, 240)
+    minutes_before, minutes_after = arrivals_proxy.canonicalize_window(
+        raw_minutes_before,
+        raw_minutes_after,
+    )
     min_observed_at_ms = _int_arg(req, "minObservedAt", 0, 0, 9_999_999_999_999)
 
     body, status_code, extra_headers = arrivals_proxy.resolve_arrivals(

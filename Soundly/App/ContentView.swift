@@ -446,9 +446,11 @@ struct ContentView: View {
             case .switchToSavedRoutesTab:
                 _ = tipStore.consumePendingTourNavigation()
                 selectedTab = .favorites
-            case .switchToHomeTab:
-                selectedTab = .transit
-            case .openHomeStationPicker:
+            case .switchToHomeTab,
+                 .openHomeStationPicker,
+                 .openCommuteAlerts,
+                 .openRideStats,
+                 .openAlertsAndPermissions:
                 selectedTab = .transit
             }
         }
@@ -829,10 +831,10 @@ struct ContentView: View {
         var nextEstimates: [String: SavedRouteEstimate] = [:]
         var nextErrors: [String: String] = [:]
 
-        var validPlans: [(routeID: String, signature: String, method: TransitMethod, plan: SavedRoutePlan)] = []
+        var validPlans: [(routeID: String, signature: String, plan: SavedRoutePlan)] = []
         for route in routes {
             if let plan = route.plan {
-                validPlans.append((route.id, route.stateSignature, route.transitMethod, plan))
+                validPlans.append((route.id, route.stateSignature, plan))
             } else {
                 nextErrors[route.id] = "Choose two stations on the same line."
             }
@@ -870,10 +872,9 @@ struct ContentView: View {
 
             switch result {
             case .success(let allStopArrivals):
-                // Strict Rule #1: Match both the route's line and `plan.direction`; never fall back to opposite directions
-                let matchingArrivals = allStopArrivals.filter {
-                    item.method.matches(routeShortName: $0.routeLabel) && $0.routeDirection == item.plan.direction
-                }
+                // Strict Rule #1: Match the route's corridor (both 1 & 2 Line on shared segments, or single line otherwise)
+                // and `plan.direction`; never fall back to opposite directions
+                let matchingArrivals = item.plan.matchingArrivals(from: allStopArrivals)
                 guard let arrival = matchingArrivals.first else {
                     nextErrors[item.routeID] = "No matching trains are posted in the next hour."
                     continue
@@ -1175,6 +1176,7 @@ struct ContentView: View {
             }
             HapticFeedback.playNotification(type: .success)
             savedRoutes.append(route)
+            tipStore.unlockMilestone(.firstRouteSaved)
         }
 
         persistSavedRoutes()

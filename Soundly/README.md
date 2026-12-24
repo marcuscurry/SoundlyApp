@@ -97,7 +97,7 @@ python3 scripts/fetch_arrivals.py roosevelt-south   # sanity-check the API key
 
 - Verify every bundled stop ID against live OneBusAway data.
 - Deploy `get_arrivals` with `OBA_API_KEY` stored as a secret.
-- Publish the privacy policy (`https://soundly.rozar.net/privacy`), support URL, screenshots, review notes, and privacy labels.
+- Publish the privacy policy (`https://www.rozar.net/soundly/privacy`), support URL (`https://www.rozar.net/soundly#support`), screenshots, review notes, and privacy labels.
 
 ## Related Docs
 

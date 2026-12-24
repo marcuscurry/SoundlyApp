@@ -59,6 +59,9 @@ struct ProfileAvatarView: View {
 enum HomeHeaderDestination: Hashable {
     case account
     case settings
+    case rideStats
+    case alertsAndPermissions
+    case commuteAlerts
 }
 
 struct ExpandingProfilePillMenu: View {

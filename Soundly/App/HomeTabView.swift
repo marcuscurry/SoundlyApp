@@ -54,6 +54,8 @@ struct HomeTabView: View {
     @Environment(SubscriptionManager.self) private var subscriptionManager
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
+    @AppStorage(SharedStore.departureAlertLeadMinutesKey, store: SharedStore.defaults)
+    private var departureAlertLeadMinutes = SharedStore.defaultDepartureLeadMinutes
     private var watchStore = TripWatchStore.shared
     private var tipStore = OnboardingTipStore.shared
     @State private var isAlertsExpanded = false
@@ -95,6 +97,12 @@ struct HomeTabView: View {
                     if activeHomeGuideTip == .homeFeedbackAndReporting {
                         VStack {
                             floatingHomeFeedbackGuideBubble
+                            Spacer(minLength: 0)
+                        }
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                    } else if activeHomeGuideTip == .milestoneFirstWatchRideStats {
+                        VStack {
+                            floatingHomeRideStatsMilestoneBubble
                             Spacer(minLength: 0)
                         }
                         .transition(.move(edge: .top).combined(with: .opacity))
@@ -140,6 +148,12 @@ struct HomeTabView: View {
                     AccountView()
                 case .settings:
                     SettingsTabView()
+                case .rideStats:
+                    RideStatsView()
+                case .alertsAndPermissions:
+                    NotificationsAndTrackingSettingsView()
+                case .commuteAlerts:
+                    CommuteAlertsView()
                 }
             }
             .task(id: effectiveRefreshTaskKey) {
@@ -169,14 +183,15 @@ struct HomeTabView: View {
                 handlePendingProQuickActionIfApplicable(newAction)
             }
             .onChange(of: tipStore.pendingTourNavigation) { _, newRequest in
-                if newRequest == .openHomeStationPicker {
-                    _ = tipStore.consumePendingTourNavigation()
-                    isShowingStationPicker = true
-                } else if newRequest == .switchToHomeTab {
-                    _ = tipStore.consumePendingTourNavigation()
-                    isShowingStationPicker = false
-                    headerDestination = nil
-                    hasPlayedSwipePeekAnimation = false
+                handlePendingHomeTourNavigation(newRequest)
+            }
+            .onChange(of: isLoading) { _, nowLoading in
+                if !nowLoading {
+                    tipStore.reconcileHomeRewindFallback(
+                        hasSelectedStation: !selectedArrivalStopIDs.isEmpty,
+                        hasArrivals: !arrivals.isEmpty,
+                        isLoadingArrivals: false
+                    )
                 }
             }
             .onChange(of: isAlertsExpanded) { _, expanded in
@@ -186,15 +201,7 @@ struct HomeTabView: View {
             }
             .onAppear {
                 handlePendingProQuickActionIfApplicable(tipStore.pendingProQuickAction)
-                if tipStore.pendingTourNavigation == .openHomeStationPicker {
-                    _ = tipStore.consumePendingTourNavigation()
-                    isShowingStationPicker = true
-                } else if tipStore.pendingTourNavigation == .switchToHomeTab {
-                    _ = tipStore.consumePendingTourNavigation()
-                    isShowingStationPicker = false
-                    headerDestination = nil
-                    hasPlayedSwipePeekAnimation = false
-                }
+                handlePendingHomeTourNavigation(tipStore.pendingTourNavigation)
             }
             .task(id: "\(selectedArrivalStopIDs.isEmpty)-\(arrivals.isEmpty)-\(tipStore.isDismissed(.homeQuickSwitchAndScroll))-\(tipStore.isDismissed(.homeSwipeToWatch))") {
                 guard !selectedArrivalStopIDs.isEmpty,
@@ -241,6 +248,7 @@ struct HomeTabView: View {
 
                 ExpandingProfilePillMenu(isExpanded: $isProfilePillExpanded) { destination in
                     tipStore.dismiss(.homeFeedbackAndReporting)
+                    tipStore.dismiss(.milestoneFirstWatchRideStats)
                     headerDestination = destination
                 }
             }
@@ -373,6 +381,18 @@ struct HomeTabView: View {
                             isShowingStationPicker = true
                         }
                     )
+
+                    if shouldDisplayHomeWhatsNewCard {
+                        SoundlyWhatsNewCard(
+                            release: ReleaseInfo.currentWhatsNew,
+                            onSelectFeature: { action in
+                                tipStore.triggerWhatsNewAction(action)
+                            },
+                            onDismiss: {
+                                tipStore.dismissWhatsNewCard()
+                            }
+                        )
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -616,6 +636,9 @@ struct HomeTabView: View {
                             pointerEdge: .top,
                             pointerAlignment: .leading,
                             actionTitle: "Next",
+                            onBack: {
+                                tipStore.rewindGuidedTour(from: .homeQuickSwitchAndScroll)
+                            },
                             onSkipTour: {
                                 tipStore.skipFirstTimeGuidedTour()
                             },
@@ -625,6 +648,19 @@ struct HomeTabView: View {
                                     // If service is closed / no arrivals on screen right now, step straight to Saved Routes!
                                     tipStore.advanceGuidedTour(from: .homeSwipeToWatch)
                                 }
+                            }
+                        )
+                        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 8, trailing: 16))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    } else if shouldDisplayHomeWhatsNewCard {
+                        SoundlyWhatsNewCard(
+                            release: ReleaseInfo.currentWhatsNew,
+                            onSelectFeature: { action in
+                                tipStore.triggerWhatsNewAction(action)
+                            },
+                            onDismiss: {
+                                tipStore.dismissWhatsNewCard()
                             }
                         )
                         .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 8, trailing: 16))
@@ -839,7 +875,7 @@ struct HomeTabView: View {
             if case .home = active.source {
                 return true
             }
-            return true
+            return false
         }()
 
         return tipStore.activeHomeTip(
@@ -847,8 +883,54 @@ struct HomeTabView: View {
             hasArrivals: !arrivals.isEmpty,
             isSwipeReady: isSwipeGuideReady,
             isPro: subscriptionManager.isPro,
-            hasActiveWatch: hasActiveHomeWatch
+            hasActiveWatch: hasActiveHomeWatch,
+            hasPendingArrivalFeedback: watchStore.pendingArrivalFeedback != nil
         )
+    }
+
+    private var shouldDisplayHomeWhatsNewCard: Bool {
+        tipStore.shouldShowWhatsNewCard &&
+        activeHomeGuideTip == nil &&
+        watchStore.pendingArrivalFeedback == nil
+    }
+
+    private var effectiveDepartureLeadMinutes: Int {
+        SharedStore.allowedDepartureLeadMinutes.contains(departureAlertLeadMinutes)
+            ? departureAlertLeadMinutes
+            : SharedStore.defaultDepartureLeadMinutes
+    }
+
+    private func handlePendingHomeTourNavigation(_ request: GuidedTourNavigationRequest?) {
+        guard let request else { return }
+        switch request {
+        case .openHomeStationPicker:
+            _ = tipStore.consumePendingTourNavigation()
+            isShowingStationPicker = true
+        case .switchToHomeTab:
+            _ = tipStore.consumePendingTourNavigation()
+            isShowingStationPicker = false
+            headerDestination = nil
+            hasPlayedSwipePeekAnimation = false
+            tipStore.reconcileHomeRewindFallback(
+                hasSelectedStation: !selectedArrivalStopIDs.isEmpty,
+                hasArrivals: !arrivals.isEmpty,
+                isLoadingArrivals: isLoading
+            )
+        case .openCommuteAlerts:
+            _ = tipStore.consumePendingTourNavigation()
+            isShowingStationPicker = false
+            headerDestination = .commuteAlerts
+        case .openRideStats:
+            _ = tipStore.consumePendingTourNavigation()
+            isShowingStationPicker = false
+            headerDestination = .rideStats
+        case .openAlertsAndPermissions:
+            _ = tipStore.consumePendingTourNavigation()
+            isShowingStationPicker = false
+            headerDestination = .alertsAndPermissions
+        case .switchToSavedRoutesTab:
+            break
+        }
     }
 
     private var firstNonEmptySectionIndex: Int? {
@@ -891,16 +973,40 @@ struct HomeTabView: View {
     @ViewBuilder
     private var floatingHomeWatchGuideOverlay: some View {
         if !selectedArrivalStopIDs.isEmpty {
-            if activeHomeGuideTip == .proLiveActivityPinned {
+            if activeHomeGuideTip == .proLiveActivityPinned || activeHomeGuideTip == .departureLeadTimePrePrompt {
+                let isDedicatedLeadPrompt = (activeHomeGuideTip == .departureLeadTimePrePrompt)
+                let leadMins = effectiveDepartureLeadMinutes
                 SoundlyGuideBubble(
-                    title: "Pinned to Dynamic Island",
-                    message: "Your live train countdown stays visible on the Lock Screen and Dynamic Island until arrival.",
+                    title: isDedicatedLeadPrompt
+                        ? "\(leadMins)m Departure Alert Scheduled"
+                        : "Pinned to Dynamic Island · \(leadMins)m Alert",
+                    messageText: isDedicatedLeadPrompt
+                        ? Text("Soundly notifies you ")
+                            + Text("\(leadMins) min").fontWeight(.semibold)
+                            + Text(" before departure. Tune ")
+                            + Text("2m / 5m / 10m / 15m").fontWeight(.semibold)
+                            + Text(" lead time anytime in Settings → Alerts & Permissions.")
+                        : Text("Live countdown active on your Lock Screen & Dynamic Island, with a ")
+                            + Text("\(leadMins)m").fontWeight(.semibold)
+                            + Text(" “Leave Soon” alert (tune ")
+                            + Text("2m / 5m / 10m / 15m").fontWeight(.semibold)
+                            + Text(" in Settings → Alerts & Permissions)."),
                     systemImage: "bell.badge.fill",
                     tint: Color(red: 0.14, green: 0.62, blue: 0.42),
+                    secondaryAction: GuideSecondaryAction(
+                        title: "Tune Lead Time",
+                        systemImage: "slider.horizontal.3",
+                        action: {
+                            tipStore.dismiss(.proLiveActivityPinned)
+                            tipStore.dismiss(.departureLeadTimePrePrompt)
+                            headerDestination = .alertsAndPermissions
+                        }
+                    ),
                     pointerEdge: .none,
                     onDismiss: {
                         withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
                             tipStore.dismiss(.proLiveActivityPinned)
+                            tipStore.dismiss(.departureLeadTimePrePrompt)
                         }
                     }
                 )
@@ -908,10 +1014,11 @@ struct HomeTabView: View {
                 .padding(.bottom, 12)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .task {
-                    try? await Task.sleep(nanoseconds: 4_500_000_000)
+                    try? await Task.sleep(nanoseconds: 8_000_000_000)
                     guard !Task.isCancelled else { return }
                     withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
                         tipStore.dismiss(.proLiveActivityPinned)
+                        tipStore.dismiss(.departureLeadTimePrePrompt)
                     }
                 }
             } else if activeHomeGuideTip == .homeSwipeToWatch {
@@ -923,6 +1030,11 @@ struct HomeTabView: View {
                     totalSteps: SoundlyGuideTip.totalGuidedSteps,
                     pointerEdge: .none,
                     actionTitle: "Next",
+                    onBack: {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                            tipStore.rewindGuidedTour(from: .homeSwipeToWatch)
+                        }
+                    },
                     onSkipTour: {
                         withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
                             tipStore.skipFirstTimeGuidedTour()
@@ -975,9 +1087,42 @@ struct HomeTabView: View {
             pointerEdge: .top,
             pointerAlignment: .farTrailing,
             actionTitle: "Finish",
+            onBack: {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                    tipStore.rewindGuidedTour(from: .homeFeedbackAndReporting)
+                }
+            },
             onDismiss: {
                 withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
                     tipStore.advanceGuidedTour(from: .homeFeedbackAndReporting)
+                }
+            }
+        )
+        .padding(.horizontal, 16)
+        .padding(.top, 2)
+    }
+
+    private var floatingHomeRideStatsMilestoneBubble: some View {
+        SoundlyGuideBubble(
+            title: "Track Your Link Ride Stats",
+            messageText: Text("First watched train complete! Open ")
+                + Text("Account → Ride Stats").fontWeight(.semibold)
+                + Text(" above to enable private, strictly on-device station geofencing for automatic trip & rail distance totals."),
+            systemImage: "chart.bar.xaxis",
+            tint: .indigo,
+            secondaryAction: GuideSecondaryAction(
+                title: "Open Ride Stats",
+                systemImage: "chart.bar.fill",
+                action: {
+                    tipStore.dismiss(.milestoneFirstWatchRideStats)
+                    headerDestination = .rideStats
+                }
+            ),
+            pointerEdge: .top,
+            pointerAlignment: .farTrailing,
+            onDismiss: {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                    tipStore.dismiss(.milestoneFirstWatchRideStats)
                 }
             }
         )

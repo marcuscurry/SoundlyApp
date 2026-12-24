@@ -53,6 +53,8 @@ enum SharedStore {
     nonisolated static let rideStatsTrackingEnabledKey = "rideStatsTrackingEnabled"
     nonisolated static let rideStatsPromptedAlwaysKey = "rideStatsPromptedAlways"
     nonisolated static let dismissedOnboardingTipsKey = "dismissedOnboardingTips_v1"
+    nonisolated static let unlockedOnboardingMilestonesKey = "unlockedOnboardingMilestones_v1"
+    nonisolated static let lastSeenWhatsNewVersionKey = "lastSeenWhatsNewVersion_v1"
     nonisolated static let hasSeenProWelcomePassKey = "hasSeenProWelcomePass_v1"
     nonisolated static let debugProOverrideKey = "debugProOverride"
     nonisolated static let showDebugTierPillKey = "showDebugTierPill"
@@ -198,6 +200,14 @@ enum SharedStore {
 
         if let dismissedTips = defaults.stringArray(forKey: scopedKey(dismissedOnboardingTipsKey, forUID: guestSessionUID)) {
             defaults.set(dismissedTips, forKey: scopedKey(dismissedOnboardingTipsKey, forUID: trimmed))
+        }
+
+        if let unlockedMilestones = defaults.stringArray(forKey: scopedKey(unlockedOnboardingMilestonesKey, forUID: guestSessionUID)) {
+            defaults.set(unlockedMilestones, forKey: scopedKey(unlockedOnboardingMilestonesKey, forUID: trimmed))
+        }
+
+        if let lastSeenWhatsNew = defaults.string(forKey: scopedKey(lastSeenWhatsNewVersionKey, forUID: guestSessionUID)) {
+            defaults.set(lastSeenWhatsNew, forKey: scopedKey(lastSeenWhatsNewVersionKey, forUID: trimmed))
         }
 
         let guestProWelcomeKey = scopedKey(hasSeenProWelcomePassKey, forUID: guestSessionUID)
@@ -407,6 +417,8 @@ enum SharedStore {
                 recentStationIDsKey,
                 rideStatsTrackingEnabledKey,
                 dismissedOnboardingTipsKey,
+                unlockedOnboardingMilestonesKey,
+                lastSeenWhatsNewVersionKey,
                 hasSeenProWelcomePassKey,
                 profileAvatarBase64Key,
                 avatarPendingCloudUploadKey,

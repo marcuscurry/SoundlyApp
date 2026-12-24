@@ -782,7 +782,8 @@ final class SoundlyTests: XCTestCase {
         XCTAssertNil(ProAccessRules.appAccountToken(forFirebaseUID: "   "))
 
         XCTAssertTrue(ProDeepLink.isPaywallURL(ProDeepLink.paywallURL))
-        XCTAssertFalse(ProDeepLink.isPaywallURL(URL(string: "https://soundly.rozar.net")!))
+        XCTAssertFalse(ProDeepLink.isPaywallURL(URL(string: "https://www.rozar.net/soundly")!))
+        XCTAssertFalse(ProDeepLink.isPaywallURL(URL(string: "https://rozar.net/soundly/privacy")!))
     }
 
     func testProPricingMetadataAndFreeTrialPaywallCopy() throws {
@@ -2338,6 +2339,198 @@ final class SoundlyTests: XCTestCase {
 
         store.resetAllGuides(includeProWelcomeSheet: true)
         XCTAssertFalse(store.hasSeenProWelcomeSheet)
+    }
+
+    @MainActor
+    func testOnboardingTipStoreBackNavigationMilestonesLeadTimeAndVersionedWhatsNew() throws {
+        let suiteName = "SoundlyTests.OnboardingPolish.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // 1. Fresh install on v1.0 stamps baseline What's New version so the 5-step tour isn't doubled up
+        SharedStore.activateUserSession(uid: "rider-fresh", in: defaults)
+        let store = OnboardingTipStore(defaults: defaults, currentVersion: "1.0")
+        XCTAssertFalse(store.shouldShowWhatsNewCard)
+        XCTAssertEqual(store.lastSeenWhatsNewVersion, "1.0")
+
+        // 2. Step forward to Step 5, then rewind backward through Steps 5 -> 4 -> 3 -> 2 -> 1
+        store.advanceGuidedTour(from: .homePickStation, hasSelectedStation: true)
+        store.advanceGuidedTour(from: .homeQuickSwitchAndScroll)
+        store.advanceGuidedTour(from: .homeSwipeToWatch)
+        XCTAssertEqual(store.consumePendingTourNavigation(), .switchToSavedRoutesTab)
+
+        store.advanceGuidedTour(from: .savedRoutesMapAndSwap)
+        XCTAssertEqual(store.consumePendingTourNavigation(), .switchToHomeTab)
+        XCTAssertEqual(
+            store.activeHomeTip(
+                hasSelectedStation: true,
+                hasArrivals: true,
+                isSwipeReady: true,
+                isPro: false,
+                hasActiveWatch: false
+            ),
+            .homeFeedbackAndReporting
+        )
+
+        // Back from Step 5 -> returns to Step 4 on Saved Routes
+        store.rewindGuidedTour(from: .homeFeedbackAndReporting)
+        XCTAssertEqual(store.consumePendingTourNavigation(), .switchToSavedRoutesTab)
+        XCTAssertEqual(store.activeSavedRoutesTip(hasActiveRoutes: false, isPro: false, allowWhenEmpty: true), .savedRoutesMapAndSwap)
+
+        // Back from Step 4 -> returns to Step 3 on Home (or falls back to Step 2 if service is closed / no arrivals)
+        store.rewindGuidedTour(from: .savedRoutesMapAndSwap)
+        XCTAssertEqual(store.consumePendingTourNavigation(), .switchToHomeTab)
+        XCTAssertEqual(
+            store.activeHomeTip(
+                hasSelectedStation: true,
+                hasArrivals: true,
+                isSwipeReady: true,
+                isPro: false,
+                hasActiveWatch: false
+            ),
+            .homeSwipeToWatch
+        )
+
+        // Late-night service-closed fallback: rewinding to Home with 0 arrivals lands cleanly on Step 2 instead of nil
+        store.reconcileHomeRewindFallback(hasSelectedStation: true, hasArrivals: false, isLoadingArrivals: false)
+        XCTAssertEqual(
+            store.activeHomeTip(
+                hasSelectedStation: true,
+                hasArrivals: false,
+                isSwipeReady: false,
+                isPro: false,
+                hasActiveWatch: false
+            ),
+            .homeQuickSwitchAndScroll
+        )
+
+        // Back from Step 2 -> returns to Step 1
+        store.rewindGuidedTour(from: .homeQuickSwitchAndScroll)
+        XCTAssertEqual(
+            store.activeHomeTip(
+                hasSelectedStation: true,
+                hasArrivals: false,
+                isSwipeReady: false,
+                isPro: false,
+                hasActiveWatch: false
+            ),
+            .homePickStation
+        )
+
+        // Complete the 5-step tour on v1.0 -> What's New still does NOT fire redundantly on v1.0
+        store.skipFirstTimeGuidedTour()
+        XCTAssertTrue(store.isFirstTimeGuidedTourComplete)
+        XCTAssertFalse(store.shouldShowWhatsNewCard)
+
+        // 3. Milestone tips trigger just-in-time without overlapping
+        // 3a. Station Picker tip starts available and dismisses cleanly
+        XCTAssertTrue(store.shouldShowStationPickerTip)
+        store.dismiss(.stationPickerRecentAndSharedCorridor)
+        XCTAssertFalse(store.shouldShowStationPickerTip)
+
+        // 3b. First saved route unlocks Plan Ahead & Commute Alerts tip (prioritized ahead of Pro routes tip)
+        XCTAssertNil(store.activeSavedRoutesTip(hasActiveRoutes: true, isPro: false))
+        store.unlockMilestone(.firstRouteSaved)
+        XCTAssertEqual(store.activeSavedRoutesTip(hasActiveRoutes: true, isPro: true), .milestoneFirstRoutePlanAndAlerts)
+        store.dismiss(.milestoneFirstRoutePlanAndAlerts)
+        XCTAssertEqual(store.activeSavedRoutesTip(hasActiveRoutes: true, isPro: true), .proRoutesAndRideStats)
+
+        // 3c. Departure lead-time pre-prompt surfaces on both Home and Saved Routes when notification permission was requested
+        store.dismiss(.proLiveActivityPinned)
+        store.unlockMilestone(.firstWatchNotificationRequested)
+        XCTAssertEqual(
+            store.activeHomeTip(
+                hasSelectedStation: true,
+                hasArrivals: true,
+                isSwipeReady: true,
+                isPro: false,
+                hasActiveWatch: true
+            ),
+            .departureLeadTimePrePrompt
+        )
+        XCTAssertEqual(
+            store.activeSavedRoutesTip(
+                hasActiveRoutes: true,
+                isPro: false,
+                hasActiveWatch: true
+            ),
+            .departureLeadTimePrePrompt
+        )
+        XCTAssertEqual(
+            store.activeSavedRoutesWatchOverlayTip(hasActiveWatch: true),
+            .departureLeadTimePrePrompt
+        )
+        store.dismiss(.departureLeadTimePrePrompt)
+
+        // 3d. First completed watched train unlocks Ride Stats tip, waiting until Arrival Accuracy feedback card is dismissed
+        store.unlockMilestone(.firstWatchedTrainCompleted)
+        XCTAssertNil(
+            store.activeHomeTip(
+                hasSelectedStation: true,
+                hasArrivals: true,
+                isSwipeReady: true,
+                isPro: false,
+                hasActiveWatch: false,
+                hasPendingArrivalFeedback: true
+            )
+        )
+        XCTAssertEqual(
+            store.activeHomeTip(
+                hasSelectedStation: true,
+                hasArrivals: true,
+                isSwipeReady: true,
+                isPro: false,
+                hasActiveWatch: false,
+                hasPendingArrivalFeedback: false
+            ),
+            .milestoneFirstWatchRideStats
+        )
+
+        // 4. Upgrading app version to v1.1 reveals What's New card (and suppresses lower-priority milestone bubble while visible)
+        store.setCurrentAppVersion("1.1")
+        XCTAssertTrue(store.shouldShowWhatsNewCard)
+        XCTAssertNil(
+            store.activeHomeTip(
+                hasSelectedStation: true,
+                hasArrivals: true,
+                isSwipeReady: true,
+                isPro: false,
+                hasActiveWatch: false,
+                hasPendingArrivalFeedback: false
+            )
+        )
+
+        // Selecting a What's New action marks v1.1 seen and emits deep-link navigation
+        store.triggerWhatsNewAction(.openCommuteAlerts)
+        XCTAssertFalse(store.shouldShowWhatsNewCard)
+        XCTAssertEqual(store.lastSeenWhatsNewVersion, "1.1")
+        XCTAssertEqual(store.consumePendingTourNavigation(), .openCommuteAlerts)
+
+        // Now that What's New is dismissed, the pending Ride Stats milestone tip resumes cleanly
+        XCTAssertEqual(
+            store.activeHomeTip(
+                hasSelectedStation: true,
+                hasArrivals: true,
+                isSwipeReady: true,
+                isPro: false,
+                hasActiveWatch: false,
+                hasPendingArrivalFeedback: false
+            ),
+            .milestoneFirstWatchRideStats
+        )
+
+        // 5. Existing v1 rider who had already completed onboarding before version tracking existed gets What's New immediately
+        let legacyUID = "rider-legacy-v1"
+        defaults.set(
+            SoundlyGuideTip.firstTimeRiderTips.map(\.rawValue),
+            forKey: SharedStore.scopedKey(SharedStore.dismissedOnboardingTipsKey, forUID: legacyUID)
+        )
+        SharedStore.activateUserSession(uid: legacyUID, in: defaults)
+        let legacyStore = OnboardingTipStore(defaults: defaults, currentVersion: "1.0")
+        XCTAssertTrue(legacyStore.isFirstTimeGuidedTourComplete)
+        XCTAssertTrue(legacyStore.shouldShowWhatsNewCard)
+        legacyStore.dismissWhatsNewCard()
+        XCTAssertFalse(legacyStore.shouldShowWhatsNewCard)
     }
 
     func testHomeAndDynamicIslandTrainPositionStayAlignedForInTransitAndBoarding() throws {
@@ -4544,6 +4737,99 @@ final class SoundlyTests: XCTestCase {
                 in: defaults
             )
         )
+    }
+
+    func testSharedCorridorSavedRouteIncludesBothLine1AndLine2ArrivalsAndActualWatchedLine() throws {
+        let nowMs = Int64(Date.now.timeIntervalSince1970 * 1_000)
+
+        let line2SouthboundSoon = Arrival(
+            tripID: "trip-2line-sb",
+            routeShortName: "2 Line",
+            tripHeadsign: "Downtown Redmond",
+            stopID: "40_990003",
+            scheduledArrivalTimeMs: nowMs + 3 * 60_000,
+            predictedArrivalTimeMs: nowMs + 3 * 60_000,
+            status: "On time"
+        )
+        let line1SouthboundNext = Arrival(
+            tripID: "trip-1line-sb",
+            routeShortName: "1 Line",
+            tripHeadsign: "Federal Way Downtown",
+            stopID: "40_990003",
+            scheduledArrivalTimeMs: nowMs + 7 * 60_000,
+            predictedArrivalTimeMs: nowMs + 7 * 60_000,
+            status: "On time"
+        )
+        let line1NorthboundOpposite = Arrival(
+            tripID: "trip-1line-nb",
+            routeShortName: "1 Line",
+            tripHeadsign: "Lynnwood City Center",
+            stopID: "40_990004",
+            scheduledArrivalTimeMs: nowMs + 2 * 60_000,
+            predictedArrivalTimeMs: nowMs + 2 * 60_000,
+            status: "On time"
+        )
+        let platformBoard = [line1NorthboundOpposite, line2SouthboundSoon, line1SouthboundNext]
+
+        // 1. Roosevelt -> Symphony is on the shared 1 & 2 Line corridor: both 1 Line and 2 Line southbound trains match,
+        // even when the route was originally saved with `.line1` selected.
+        let sharedRoute = SavedRoute(
+            id: "shared-roosevelt-symphony",
+            transitMethod: .line1,
+            originStationID: "Roosevelt Station",
+            destinationStationID: "Symphony Station"
+        )
+        XCTAssertTrue(sharedRoute.isSharedCorridor)
+        XCTAssertEqual(sharedRoute.effectiveArrivalMethod, .allRail)
+
+        let sharedPlan = try XCTUnwrap(sharedRoute.plan)
+        XCTAssertEqual(sharedPlan.direction, .secondary)
+        XCTAssertEqual(sharedPlan.directionTitle, "Toward Federal Way / Redmond")
+        XCTAssertEqual(sharedPlan.rideMinutes, 12)
+
+        let sharedMatches = sharedPlan.matchingArrivals(from: platformBoard)
+        XCTAssertEqual(sharedMatches.map(\.tripID), ["trip-2line-sb", "trip-1line-sb"])
+
+        // Reversed shared route (Symphony -> Roosevelt) is also shared and northbound.
+        let reversedSharedPlan = try XCTUnwrap(sharedRoute.reversedDirection().plan)
+        XCTAssertTrue(sharedRoute.reversedDirection().isSharedCorridor)
+        XCTAssertEqual(reversedSharedPlan.direction, .primary)
+        XCTAssertEqual(reversedSharedPlan.directionTitle, "Toward Lynnwood")
+        XCTAssertEqual(reversedSharedPlan.matchingArrivals(from: platformBoard).map(\.tripID), ["trip-1line-nb"])
+
+        // 2. Non-shared routes strictly keep single-line filtering so riders never board a diverging train.
+        let airportRoute = SavedRoute(
+            transitMethod: .line1,
+            originStationID: "Roosevelt Station",
+            destinationStationID: "SeaTac/Airport Station"
+        )
+        XCTAssertFalse(airportRoute.isSharedCorridor)
+        XCTAssertEqual(airportRoute.effectiveArrivalMethod, .line1)
+        let airportPlan = try XCTUnwrap(airportRoute.plan)
+        XCTAssertEqual(airportPlan.directionTitle, "Toward Federal Way")
+        XCTAssertEqual(airportPlan.matchingArrivals(from: platformBoard).map(\.tripID), ["trip-1line-sb"])
+
+        let bellevueRoute = SavedRoute(
+            transitMethod: .line2,
+            originStationID: "Roosevelt Station",
+            destinationStationID: "Bellevue Downtown"
+        )
+        XCTAssertFalse(bellevueRoute.isSharedCorridor)
+        XCTAssertEqual(bellevueRoute.effectiveArrivalMethod, .line2)
+        let bellevuePlan = try XCTUnwrap(bellevueRoute.plan)
+        XCTAssertEqual(bellevuePlan.directionTitle, "Toward Downtown Redmond")
+        XCTAssertEqual(bellevuePlan.matchingArrivals(from: platformBoard).map(\.tripID), ["trip-2line-sb"])
+
+        // 3. Watching a 2 Line train on a shared route saved as `.line1` records `"2 Line"` as the active watch line.
+        let store = TripWatchStore(performSystemSideEffects: false, persistArrivalFeedbackState: false)
+        store.toggleSavedRouteWatch(
+            arrival: line2SouthboundSoon,
+            route: sharedRoute,
+            rideMinutes: sharedPlan.rideMinutes,
+            isPro: true
+        )
+        XCTAssertTrue(store.isWatchingSavedRouteArrival(line2SouthboundSoon, route: sharedRoute))
+        XCTAssertEqual(store.activeWatch?.lineLabel, "2 Line")
     }
 }
 

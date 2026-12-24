@@ -13,6 +13,7 @@ import WidgetKit
 struct StationPickerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(UserProfileSyncService.self) private var profileSync
+    private var tipStore = OnboardingTipStore.shared
     @AppStorage(SharedStore.selectedStopIDKey, store: SharedStore.defaults) private var selectedStopID = ""
     @AppStorage(SharedStore.selectedStopNameKey, store: SharedStore.defaults) private var selectedStopName = ""
     @AppStorage(SharedStore.selectedStationIDKey, store: SharedStore.defaults) private var selectedStationID = ""
@@ -47,6 +48,24 @@ struct StationPickerView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+            }
+
+            if tipStore.shouldShowStationPickerTip && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Section {
+                    SoundlyGuideBubble(
+                        title: "Recent Stops & Shared Corridor",
+                        message: "Your recent stations appear first for 1-tap switching. On shared Lynnwood–Intl District stops, Soundly loads both 1 Line and 2 Line trains so you can filter instantly on Home.",
+                        systemImage: "arrow.triangle.branch",
+                        pointerEdge: .top,
+                        pointerAlignment: .center,
+                        onDismiss: {
+                            tipStore.dismiss(.stationPickerRecentAndSharedCorridor)
+                        }
+                    )
+                    .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 4, trailing: 0))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                }
             }
 
             if !recentStations.isEmpty {

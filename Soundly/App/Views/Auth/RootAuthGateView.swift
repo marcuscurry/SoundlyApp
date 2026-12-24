@@ -129,7 +129,7 @@ struct RootAuthGateView: View {
                         tipStore.dismissProWelcomeSheet()
                     }
                 )
-                .presentationDetents([.height(615), .large])
+                .presentationDetents([.fraction(0.88), .large])
                 .presentationDragIndicator(.visible)
             }
     }

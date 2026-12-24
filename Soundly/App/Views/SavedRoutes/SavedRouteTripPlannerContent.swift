@@ -163,6 +163,90 @@ enum SavedRouteSchedulePlanner {
     }
 }
 
+/// Compact line roundel for Saved Route headers: shows a single `1` or `2` badge on single-line routes,
+/// and an overlapping `1` + `2` dual-line roundel when both endpoints lie on the shared corridor.
+struct SavedRouteLineRoundel: View {
+    let route: SavedRoute
+
+    private var singleLineNumber: String {
+        route.transitMethod == .line2 ? "2" : "1"
+    }
+
+    var body: some View {
+        if route.isSharedCorridor {
+            HStack(spacing: -4.5) {
+                circleBadge(
+                    number: "1",
+                    color: SeattleTransitMapCanvas.lineColor(for: .line1),
+                    size: 18.5
+                )
+                circleBadge(
+                    number: "2",
+                    color: SeattleTransitMapCanvas.lineColor(for: .line2),
+                    size: 18.5
+                )
+                .overlay {
+                    Circle()
+                        .strokeBorder(Color(.secondarySystemBackground), lineWidth: 1.4)
+                }
+            }
+            .fixedSize()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("1 and 2 Line")
+        } else {
+            circleBadge(
+                number: singleLineNumber,
+                color: SeattleTransitMapCanvas.lineColor(for: route.transitMethod),
+                size: 20
+            )
+            .accessibilityLabel(route.transitMethod.rawValue)
+        }
+    }
+
+    private func circleBadge(number: String, color: Color, size: CGFloat) -> some View {
+        Text(number)
+            .font(.system(size: size <= 19 ? 10.5 : 11, weight: .heavy, design: .rounded))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(color, in: Circle())
+    }
+}
+
+/// Micro `1` / `2` line badge shown inside individual train chips and Plan Ahead recommendations
+/// on shared-corridor routes so riders can distinguish upcoming 1 Line vs. 2 Line trains at a glance.
+struct ArrivalMiniLineBadge: View {
+    let arrival: Arrival
+    var fallbackMethod: TransitMethod = .line1
+    var isHighlightedOnDarkFill: Bool = false
+
+    private var resolvedMethod: TransitMethod {
+        if let method = arrival.transitMethod {
+            return method
+        }
+        return fallbackMethod == .line2 ? .line2 : .line1
+    }
+
+    private var lineNumber: String {
+        resolvedMethod == .line2 ? "2" : "1"
+    }
+
+    private var lineColor: Color {
+        SeattleTransitMapCanvas.lineColor(for: resolvedMethod)
+    }
+
+    var body: some View {
+        Text(lineNumber)
+            .font(.system(size: 8.5, weight: .heavy, design: .rounded))
+            .foregroundStyle(isHighlightedOnDarkFill ? lineColor : .white)
+            .frame(width: 13.5, height: 13.5)
+            .background(
+                isHighlightedOnDarkFill ? Color.white.opacity(0.94) : lineColor,
+                in: Circle()
+            )
+            .accessibilityHidden(true)
+    }
+}
+
 /// Shared expandable `Leave At | Arrive By` Plan Ahead drawer used on both Saved Routes List cards
 /// and Map Carousel cards.
 struct SavedRoutePlanAheadDrawer: View {
@@ -378,6 +462,13 @@ struct SavedRoutePlanAheadDrawer: View {
                                 Image(systemName: "bell.badge.fill")
                                     .font(.system(size: 8.5, weight: .bold))
                             }
+                            if route.isSharedCorridor {
+                                ArrivalMiniLineBadge(
+                                    arrival: train,
+                                    fallbackMethod: route.transitMethod,
+                                    isHighlightedOnDarkFill: isWatched || isSelected
+                                )
+                            }
                             Text(train.clockTimeText)
                                 .font(.caption2.weight(isSelected || isWatched ? .bold : .semibold))
                                 .monospacedDigit()
@@ -385,16 +476,20 @@ struct SavedRoutePlanAheadDrawer: View {
                                 .fixedSize(horizontal: true, vertical: false)
                         }
                         .foregroundStyle(chipForegroundColor(isWatched: isWatched, isSelected: isSelected))
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, route.isSharedCorridor ? 6.5 : 8)
                         .padding(.vertical, 4.5)
                         .background(
-                            chipBackgroundStyle(isWatched: isWatched, isSelected: isSelected),
+                            chipBackgroundStyle(
+                                for: train,
+                                isWatched: isWatched,
+                                isSelected: isSelected
+                            ),
                             in: Capsule()
                         )
                         .fixedSize(horizontal: true, vertical: false)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Select prior train at \(train.clockTimeText)")
+                    .accessibilityLabel("Select prior \((train.transitMethod ?? route.transitMethod).rawValue) train at \(train.clockTimeText)")
                 }
 
                 Spacer(minLength: 0)
@@ -415,13 +510,24 @@ struct SavedRoutePlanAheadDrawer: View {
         let destTime = activeTrain.effectiveArrivalDate.addingTimeInterval(Double(rideMinutes * 60))
         let isPlannedWatched = watchStore.isWatchingSavedRouteArrival(activeTrain, route: route)
         let isBestMatch = activeTrain.stableWatchKey == bestTrain.stableWatchKey
+        let activeTrainColor = route.isSharedCorridor
+            ? SeattleTransitMapCanvas.lineColor(for: activeTrain.transitMethod ?? route.transitMethod)
+            : lineColor
 
         return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
-                Text("Catch \(activeTrain.clockTimeText) · Arrives ~\(destTime.formatted(date: .omitted, time: .shortened))")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    if route.isSharedCorridor {
+                        ArrivalMiniLineBadge(
+                            arrival: activeTrain,
+                            fallbackMethod: route.transitMethod
+                        )
+                    }
+                    Text("Catch \(activeTrain.clockTimeText) · Arrives ~\(destTime.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
 
                 if arrivesAfterTarget {
                     Text("Earliest posted train · arrives after \(targetTime.formatted(date: .omitted, time: .shortened))")
@@ -460,7 +566,7 @@ struct SavedRoutePlanAheadDrawer: View {
                 .padding(.horizontal, 11)
                 .padding(.vertical, 6.5)
                 .liquidGlassCapsule(
-                    tint: isPlannedWatched ? .green : lineColor,
+                    tint: isPlannedWatched ? .green : activeTrainColor,
                     interactive: true
                 )
                 .fixedSize(horizontal: true, vertical: false)
@@ -480,12 +586,19 @@ struct SavedRoutePlanAheadDrawer: View {
         return .secondary
     }
 
-    private func chipBackgroundStyle(isWatched: Bool, isSelected: Bool) -> AnyShapeStyle {
+    private func chipBackgroundStyle(
+        for train: Arrival,
+        isWatched: Bool,
+        isSelected: Bool
+    ) -> AnyShapeStyle {
         if isWatched {
             return AnyShapeStyle(Color.green)
         }
         if isSelected {
-            return AnyShapeStyle(lineColor)
+            let selectedColor = route.isSharedCorridor
+                ? SeattleTransitMapCanvas.lineColor(for: train.transitMethod ?? route.transitMethod)
+                : lineColor
+            return AnyShapeStyle(selectedColor)
         }
         return AnyShapeStyle(Color.primary.opacity(0.075))
     }
@@ -507,12 +620,12 @@ struct SavedRoutePlanAheadDrawer: View {
             let api = TransitAPI()
             let fetched = try await api.fetchArrivals(
                 stopID: plan.originStopID,
-                method: route.transitMethod,
+                method: route.effectiveArrivalMethod,
                 minutesBefore: 0,
                 minutesAfter: targetMinutes
             )
             guard !Task.isCancelled, route.stateSignature == expectedSignature else { return }
-            let directional = fetched.filter { $0.routeDirection == plan.direction }
+            let directional = plan.matchingArrivals(from: fetched)
             extendedArrivals = directional
             fetchedMinutesAfter = targetMinutes
         } catch {
@@ -558,15 +671,6 @@ struct SavedRouteTripPlannerContent: View {
 
     private var lineColor: Color {
         SeattleTransitMapCanvas.lineColor(for: route.transitMethod)
-    }
-
-    private var shortLineNumber: String {
-        switch route.transitMethod {
-        case .line2:
-            return "2"
-        case .line1, .allRail:
-            return "1"
-        }
     }
 
     private var rideMinutes: Int {
@@ -650,11 +754,7 @@ struct SavedRouteTripPlannerContent: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Swap route direction")
 
-                    Text(shortLineNumber)
-                        .font(.system(size: 11, weight: .heavy, design: .rounded))
-                        .foregroundStyle(.white)
-                        .frame(width: 20, height: 20)
-                        .background(lineColor, in: Circle())
+                    SavedRouteLineRoundel(route: route)
 
                     if displaySymbol != .default {
                         compactRouteSymbol
@@ -704,6 +804,10 @@ struct SavedRouteTripPlannerContent: View {
             let destTime = heroTrain.effectiveArrivalDate.addingTimeInterval(Double(rideMinutes * 60))
             let etaStr = "ETA \(destTime.formatted(date: .omitted, time: .shortened))"
             let isWatched = isEstimateFreshForRoute && watchStore.isWatchingSavedRouteArrival(heroTrain, route: route)
+            let heroMethod = heroTrain.transitMethod ?? route.transitMethod
+            let heroColor = route.isSharedCorridor
+                ? SeattleTransitMapCanvas.lineColor(for: heroMethod)
+                : lineColor
 
             Button {
                 guard isEstimateFreshForRoute else { return }
@@ -726,7 +830,7 @@ struct SavedRouteTripPlannerContent: View {
                             .monospacedDigit()
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
-                            .foregroundStyle(isWatched ? .white : lineColor)
+                            .foregroundStyle(isWatched ? .white : heroColor)
                             .contentTransition(.numericText())
                             .animation(.smooth(duration: 0.28), value: waitStr)
                     }
@@ -753,7 +857,7 @@ struct SavedRouteTripPlannerContent: View {
             }
             .buttonStyle(.plain)
             .disabled(!isEstimateFreshForRoute)
-            .accessibilityLabel("\(waitStr), \(etaStr). Tap to toggle departure alert.")
+            .accessibilityLabel("\(heroMethod.rawValue) in \(waitStr), \(etaStr). Tap to toggle departure alert.")
         } else if isLoading {
             ProgressView()
                 .controlSize(.small)
@@ -800,6 +904,13 @@ struct SavedRouteTripPlannerContent: View {
                                     Image(systemName: "bell.badge.fill")
                                         .font(.system(size: 9, weight: .bold))
                                 }
+                                if route.isSharedCorridor {
+                                    ArrivalMiniLineBadge(
+                                        arrival: train,
+                                        fallbackMethod: route.transitMethod,
+                                        isHighlightedOnDarkFill: isWatched
+                                    )
+                                }
                                 Text(chipLabel)
                                     .font(.caption.weight(.bold))
                                     .monospacedDigit()
@@ -809,7 +920,7 @@ struct SavedRouteTripPlannerContent: View {
                                     .animation(.smooth(duration: 0.28), value: chipLabel)
                             }
                             .foregroundStyle(isWatched ? .white : .primary)
-                            .padding(.horizontal, 9)
+                            .padding(.horizontal, route.isSharedCorridor ? 7.5 : 9)
                             .padding(.vertical, 4.5)
                             .background(
                                 isWatched
@@ -821,7 +932,7 @@ struct SavedRouteTripPlannerContent: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(!isEstimateFreshForRoute)
-                        .accessibilityLabel("Watch train in \(chipLabel)")
+                        .accessibilityLabel("Watch \((train.transitMethod ?? route.transitMethod).rawValue) train in \(chipLabel)")
                     }
                 }
                 .fixedSize(horizontal: true, vertical: false)
