@@ -95,6 +95,7 @@ def get_arrivals(req: https_fn.Request) -> https_fn.Response:
     schedule="* 0-1,4-23 * * *",
     timezone=scheduler_fn.Timezone("America/Los_Angeles"),
     secrets=[OBA_API_KEY],
+    memory=options.MemoryOption.MB_512,
 )
 def collect_arrivals(event) -> None:
     """Archive raw 1 Line & 2 Line snapshots to GCS Bronze and load atomically to BigQuery."""

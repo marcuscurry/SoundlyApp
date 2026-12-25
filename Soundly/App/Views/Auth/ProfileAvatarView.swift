@@ -59,6 +59,7 @@ struct ProfileAvatarView: View {
 enum HomeHeaderDestination: Hashable {
     case account
     case settings
+    case customization
     case rideStats
     case alertsAndPermissions
     case commuteAlerts

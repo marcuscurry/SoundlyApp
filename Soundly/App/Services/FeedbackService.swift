@@ -107,6 +107,33 @@ final class FeedbackService {
 
     // MARK: - Presentation & Triggers
 
+    @ObservationIgnored private var deferredDraftAfterSignIn: FeedbackDraftContext?
+
+    private static func hasActiveModalPresentation() -> Bool {
+        let activeScenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
+        guard let window = activeScenes.flatMap(\.windows).first(where: \.isKeyWindow)
+            ?? activeScenes.flatMap(\.windows).first else {
+            return false
+        }
+        return window.rootViewController?.presentedViewController != nil
+    }
+
+    func deferDraftForSignIn(_ draft: FeedbackDraftContext) {
+        deferredDraftAfterSignIn = draft
+    }
+
+    func restoreDeferredDraftAfterSignInIfPresent() {
+        guard let pending = deferredDraftAfterSignIn else { return }
+        deferredDraftAfterSignIn = nil
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(380))
+            guard let self, self.presentedDraft == nil, !Self.hasActiveModalPresentation() else { return }
+            self.presentedDraft = pending
+        }
+    }
+
     func presentFeedbackSheet(
         category: FeedbackCategory = .bug,
         topic: String? = nil,
@@ -116,7 +143,7 @@ final class FeedbackService {
         watchedTrain: WatchedTrainFeedbackContext? = nil
     ) {
         dismissCaptureBanner()
-        presentedDraft = FeedbackDraftContext(
+        let nextDraft = FeedbackDraftContext(
             initialCategory: category,
             initialTopic: topic,
             initialMessage: initialMessage,
@@ -124,6 +151,15 @@ final class FeedbackService {
             accuracyRating: accuracyRating,
             watchedTrain: watchedTrain
         )
+        if Self.hasActiveModalPresentation() {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(360))
+                guard let self, !Self.hasActiveModalPresentation() else { return }
+                self.presentedDraft = nextDraft
+            }
+        } else {
+            presentedDraft = nextDraft
+        }
     }
 
     func handleCaptureTrigger(
@@ -133,6 +169,9 @@ final class FeedbackService {
     ) {
         guard isShakeAndScreenshotPromptEnabled else { return }
         guard presentedDraft == nil else { return }
+        if autoDismiss && Self.hasActiveModalPresentation() {
+            return
+        }
         guard now.timeIntervalSince(lastCapturePromptShownAt) >= Self.minimumCapturePromptCooldownSeconds else {
             return
         }

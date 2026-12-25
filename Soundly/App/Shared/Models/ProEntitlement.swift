@@ -234,9 +234,14 @@ enum PaywallEntryTrigger: String, Identifiable, Equatable, Sendable {
 
 enum ProDeepLink {
     nonisolated static let paywallURL = URL(string: "soundly://pro")!
+    nonisolated static let homeURL = URL(string: "soundly://home")!
 
     nonisolated static func isPaywallURL(_ url: URL) -> Bool {
         url.scheme?.lowercased() == "soundly" && url.host?.lowercased() == "pro"
+    }
+
+    nonisolated static func isHomeURL(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "soundly" && url.host?.lowercased() == "home"
     }
 
     nonisolated static func stationURL(stationID: String) -> URL? {

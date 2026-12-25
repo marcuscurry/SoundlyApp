@@ -108,6 +108,8 @@ class GetArrivalsTests(unittest.TestCase):
             "40_990003#frag",
             "not-a-valid-stop",
             "40_" + ("A" * 40),
+            "1_75403",  # Non-Link bus stop rejected by 72-stop Link allowlist
+            "40_999999",  # Synthetic non-existent stop rejected before hitting OBA
         ]
         for bad_stop in malicious_inputs:
             with patch.dict(main.os.environ, {"OBA_API_KEY": "test-key"}, clear=True), \
@@ -118,7 +120,8 @@ class GetArrivalsTests(unittest.TestCase):
                 self.assertIn("Invalid stopId", response.body)
                 mock_get.assert_not_called()
 
-        for valid_stop in ("40_990003", "40_N23-T1", "40_E31-T2", "40_S07-T1", "1_75403"):
+        self.assertEqual(len(arrivals_proxy.allowed_link_stop_ids()), 72)
+        for valid_stop in ("40_990003", "40_N23-T1", "40_E31-T2", "40_S07-T1"):
             self.assertTrue(arrivals_proxy.is_valid_stop_id(valid_stop), msg=valid_stop)
 
     def test_redact_secrets_strips_oba_api_key_from_exception_urls(self):
@@ -354,6 +357,7 @@ class GetArrivalsTests(unittest.TestCase):
         fs.collection("schedule_fallback").document("40_990003").set(
             {
                 "stop_id": "40_990003",
+                "generated_at_ms": now_ms - 60_000,
                 "departures": [
                     {
                         "tripId": "40_trip_in_window",
@@ -395,6 +399,37 @@ class GetArrivalsTests(unittest.TestCase):
         self.assertEqual(arrivals[0]["tripId"], "40_trip_in_window")
         self.assertEqual(arrivals[0]["predictedArrivalTime"], 0)
         self.assertEqual(arrivals[0]["status"], "scheduled")
+
+    def test_ap_l3_stale_schedule_fallback_rejected_beyond_36h(self):
+        fs = FakeFirestoreClient()
+        now_sec = 200_000.0
+        now_ms = int(now_sec * 1000)
+
+        # Document older than 36h must return 502 instead of a misleading 200 empty schedule.
+        fs.collection("schedule_fallback").document("40_990003").set(
+            {
+                "stop_id": "40_990003",
+                "generated_at_ms": now_ms - (37 * 3600 * 1000),
+                "departures": [],
+            }
+        )
+        failing_req = types.SimpleNamespace(
+            get=Mock(side_effect=Exception("OBA completely down")),
+            RequestException=Exception,
+        )
+        _, status, headers = arrivals_proxy.resolve_arrivals(
+            stop_id="40_990003",
+            minutes_before=2,
+            minutes_after=60,
+            min_observed_at_ms=0,
+            api_key="k",
+            l1_cache={},
+            requests_module=failing_req,
+            fs_client=fs,
+            now_fn=lambda: now_sec,
+        )
+        self.assertEqual(status, 502)
+        self.assertEqual(headers["X-Soundly-Source"], "UPSTREAM_UNAVAILABLE")
 
 
 if __name__ == "__main__":

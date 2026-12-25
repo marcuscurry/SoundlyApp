@@ -319,6 +319,18 @@ final class UserProfileSyncService {
         )
     }
 
+    /// Records a cold-launch or in-app deep-link station mutation so an in-flight `bootstrapAndListen`
+    /// preserves and uploads the deep-linked station rather than overwriting it with stale remote state.
+    func noteDeepLinkedStationMutation(forUID uid: String?, in defaults: UserDefaults = SharedStore.defaults) {
+        if let uid, !uid.isEmpty {
+            if activeUID == nil {
+                activeUID = uid
+            }
+            SharedStore.persistActiveSessionToUserScope(uid: uid, in: defaults)
+        }
+        localMutationGeneration &+= 1
+    }
+
     /// Marks that a local preference changed immediately (before debounce), preventing stale Firestore
     /// snapshot echoes from an earlier selection from reverting rapid back-to-back UI toggles.
     func noteLocalPreferenceMutation(in defaults: UserDefaults = SharedStore.defaults) {
@@ -438,6 +450,12 @@ final class UserProfileSyncService {
                     }
                 } else {
                     lastSyncedSnapshot = remote
+                    let localSnapshot = UserPreferencesSnapshot.from()
+                    let pushGen = localMutationGeneration
+                    lastPushedSnapshot = localSnapshot
+                    try? await docRef.updateData(localSnapshot.firestoreMutableFields(for: user))
+                    lastSyncedSnapshot = localSnapshot
+                    syncedGeneration = max(syncedGeneration, pushGen)
                 }
             } else {
                 let localSnapshot = UserPreferencesSnapshot.from()
@@ -918,12 +936,22 @@ final class UserProfileSyncService {
         AvatarImageHelper.deleteLocalAvatar(forUID: uid)
 
         guard FirebaseApp.app() != nil else { return }
-        let userDocRef = Firestore.firestore().collection("users").document(uid)
-        if let avatarSnap = try? await userDocRef.collection("media").document("avatar").getDocument(),
-           avatarSnap.exists {
-            try? await userDocRef.collection("media").document("avatar").delete()
+        let db = Firestore.firestore()
+        let userDocRef = db.collection("users").document(uid)
+        let avatarRef = userDocRef.collection("media").document("avatar")
+
+        let avatarSnap = try await avatarRef.getDocument()
+        let userSnap = try await userDocRef.getDocument()
+        guard avatarSnap.exists || userSnap.exists else { return }
+
+        let batch = db.batch()
+        if avatarSnap.exists {
+            batch.deleteDocument(avatarRef)
         }
-        try await userDocRef.delete()
+        if userSnap.exists {
+            batch.deleteDocument(userDocRef)
+        }
+        try await batch.commit()
     }
 
     private func applyRemotePreferences(_ remote: UserPreferencesSnapshot) {

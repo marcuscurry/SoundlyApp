@@ -388,6 +388,21 @@ struct TabbedMeridianTimelineProvider: AppIntentTimelineProvider {
         refreshInterval: TimeInterval
     ) -> Timeline<TabbedMeridianWidgetEntry> {
         let startDate = Date.now
+        if entry.arrivals.isEmpty {
+            let singleEntry = TabbedMeridianWidgetEntry(
+                date: startDate,
+                fetchedAt: entry.fetchedAt,
+                state: entry.state,
+                tabs: entry.tabs,
+                activeStation: entry.activeStation,
+                configurationSignature: entry.configurationSignature,
+                arrivals: [],
+                selectedMethod: entry.selectedMethod,
+                trainStyle: entry.trainStyle,
+                message: entry.message
+            )
+            return Timeline(entries: [singleEntry], policy: .after(startDate.addingTimeInterval(refreshInterval)))
+        }
         let sliceDates = TabbedMeridianWidgetConfig.alignedTimelineDates(
             from: startDate,
             refreshInterval: refreshInterval

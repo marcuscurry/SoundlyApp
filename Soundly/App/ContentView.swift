@@ -221,6 +221,8 @@ struct ContentView: View {
                 ),
                 isShowingNearestQuickStart: locationStore.isAuthorized && locationStore.location != nil,
                 locationAuthorizationStatus: locationStore.authorizationStatus,
+                isRefiningLocation: locationStore.isRefiningLocation,
+                isActiveTab: selectedTab == .transit,
                 reloadKey: reloadKey,
                 nearbyLineReloadKey: nearbyLineReloadKey,
                 onLoadArrivals: { showLoading in
@@ -348,8 +350,10 @@ struct ContentView: View {
             watchStore.evaluateArrivalPromptIfArrived()
         }
         .onOpenURL { url in
-            if let stationID = ProDeepLink.stationID(from: url),
-               TransitStation.stationPair(id: stationID) != nil {
+            if ProDeepLink.isHomeURL(url) {
+                selectedTab = .transit
+            } else if let stationID = ProDeepLink.stationID(from: url),
+                      TransitStation.stationPair(id: stationID) != nil {
                 selectedTab = .transit
             }
         }
@@ -1196,6 +1200,9 @@ struct ContentView: View {
         savedRouteEstimates.removeValue(forKey: id)
         savedRouteErrors.removeValue(forKey: id)
         persistSavedRoutes()
+        Task {
+            await CommuteAlertService.removeAlerts(forRouteID: id)
+        }
 
         let active = ProAccessRules.partitionedRoutes(savedRoutes, isPro: subscriptionManager.isPro).active
         TripWatchStore.shared.reconcile(

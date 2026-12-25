@@ -62,7 +62,6 @@ struct SoundlyProPaywallView: View {
     let trigger: PaywallEntryTrigger
 
     @State private var selectedProductID: SoundlyProProductID = .annual
-    @State private var isShowingOfferCodeRedemption = false
     @State private var isShowingManageSubscriptions = false
 
     private struct FeatureRowItem: Identifiable {
@@ -158,13 +157,6 @@ struct SoundlyProPaywallView: View {
                         dismiss()
                     }
                     .fontWeight(.semibold)
-                }
-            }
-            .offerCodeRedemption(isPresented: $isShowingOfferCodeRedemption) { result in
-                if case .success = result {
-                    Task {
-                        await subscriptionManager.refreshEntitlements()
-                    }
                 }
             }
             .manageSubscriptionsSheet(isPresented: $isShowingManageSubscriptions)
@@ -497,7 +489,13 @@ struct SoundlyProPaywallView: View {
         VStack(spacing: 10) {
             HStack(spacing: 12) {
                 Button {
-                    isShowingOfferCodeRedemption = true
+                    HapticFeedback.playImpact(style: .light)
+                    if subscriptionManager.presentedPaywallTrigger != nil {
+                        subscriptionManager.requestOfferCodeRedemption()
+                    } else {
+                        dismiss()
+                        subscriptionManager.requestOfferCodeRedemption()
+                    }
                 } label: {
                     Label("Redeem Code", systemImage: "ticket.fill")
                         .font(.footnote.weight(.semibold))

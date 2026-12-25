@@ -38,6 +38,8 @@ struct HomeTabView: View {
     var quickSwitchStations: [TransitStationPair] = []
     let isShowingNearestQuickStart: Bool
     var locationAuthorizationStatus: CLAuthorizationStatus = .notDetermined
+    var isRefiningLocation: Bool = false
+    var isActiveTab: Bool = true
 
     // Task keys tell SwiftUI when to rerun async work.
     let reloadKey: String
@@ -56,6 +58,8 @@ struct HomeTabView: View {
     @Environment(\.openURL) private var openURL
     @AppStorage(SharedStore.departureAlertLeadMinutesKey, store: SharedStore.defaults)
     private var departureAlertLeadMinutes = SharedStore.defaultDepartureLeadMinutes
+    @AppStorage(SharedStore.autoRefreshIntervalKey, store: SharedStore.defaults)
+    private var storedAutoRefreshInterval = -1
     private var watchStore = TripWatchStore.shared
     private var tipStore = OnboardingTipStore.shared
     @State private var isAlertsExpanded = false
@@ -148,12 +152,21 @@ struct HomeTabView: View {
                     AccountView()
                 case .settings:
                     SettingsTabView()
+                case .customization:
+                    CustomizationSettingsView()
                 case .rideStats:
                     RideStatsView()
                 case .alertsAndPermissions:
                     NotificationsAndTrackingSettingsView()
                 case .commuteAlerts:
                     CommuteAlertsView()
+                }
+            }
+            .onOpenURL { url in
+                if ProDeepLink.isHomeURL(url) || ProDeepLink.stationID(from: url) != nil {
+                    isShowingStationPicker = false
+                    headerDestination = nil
+                    isProfilePillExpanded = false
                 }
             }
             .task(id: effectiveRefreshTaskKey) {
@@ -184,6 +197,12 @@ struct HomeTabView: View {
             }
             .onChange(of: tipStore.pendingTourNavigation) { _, newRequest in
                 handlePendingHomeTourNavigation(newRequest)
+            }
+            .onChange(of: isActiveTab) { _, active in
+                if active {
+                    handlePendingProQuickActionIfApplicable(tipStore.pendingProQuickAction)
+                    handlePendingHomeTourNavigation(tipStore.pendingTourNavigation)
+                }
             }
             .onChange(of: isLoading) { _, nowLoading in
                 if !nowLoading {
@@ -259,7 +278,13 @@ struct HomeTabView: View {
     }
 
     private var effectiveRefreshInterval: Int {
-        subscriptionManager.isPro ? 5 : 30
+        if storedAutoRefreshInterval < 0 {
+            return subscriptionManager.isPro ? 5 : 30
+        }
+        return ProAccessRules.effectiveAutoRefreshInterval(
+            storedAutoRefreshInterval,
+            isPro: subscriptionManager.isPro
+        )
     }
 
     private var effectiveRefreshTaskKey: String {
@@ -358,7 +383,7 @@ struct HomeTabView: View {
                         )
                     } else if locationAuthorizationStatus == .authorizedAlways || locationAuthorizationStatus == .authorizedWhenInUse {
                         NearestStationBannerCard(
-                            mode: .locating,
+                            mode: isRefiningLocation ? .locating : .retryLocate,
                             action: {
                                 onRequestLocationAuthorization()
                             }
@@ -901,7 +926,7 @@ struct HomeTabView: View {
     }
 
     private func handlePendingHomeTourNavigation(_ request: GuidedTourNavigationRequest?) {
-        guard let request else { return }
+        guard isActiveTab, let request else { return }
         switch request {
         case .openHomeStationPicker:
             _ = tipStore.consumePendingTourNavigation()
@@ -938,11 +963,12 @@ struct HomeTabView: View {
     }
 
     private func handlePendingProQuickActionIfApplicable(_ action: ProWelcomeQuickAction?) {
-        guard let action else { return }
+        guard isActiveTab, let action else { return }
         switch action {
         case .styleHomeScreenWidget:
             _ = tipStore.consumePendingProQuickAction()
-            headerDestination = .settings
+            isShowingStationPicker = false
+            headerDestination = .customization
         case .tryDynamicIslandOnHome:
             _ = tipStore.consumePendingProQuickAction()
             headerDestination = nil
@@ -973,7 +999,36 @@ struct HomeTabView: View {
     @ViewBuilder
     private var floatingHomeWatchGuideOverlay: some View {
         if !selectedArrivalStopIDs.isEmpty {
-            if activeHomeGuideTip == .proLiveActivityPinned || activeHomeGuideTip == .departureLeadTimePrePrompt {
+            if let permissionWarning = watchStore.notificationPermissionWarning,
+               watchStore.activeWatch != nil {
+                Button {
+                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                        openURL(url)
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "bell.slash.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.orange)
+                        Text(permissionWarning)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 4)
+                        Image(systemName: "arrow.up.right")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.orange)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .liquidGlassCard(cornerRadius: 18)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if activeHomeGuideTip == .proLiveActivityPinned || activeHomeGuideTip == .departureLeadTimePrePrompt {
                 let isDedicatedLeadPrompt = (activeHomeGuideTip == .departureLeadTimePrePrompt)
                 let leadMins = effectiveDepartureLeadMinutes
                 SoundlyGuideBubble(
@@ -2164,6 +2219,7 @@ private struct NearestStationBannerCard: View {
     enum Mode: Equatable {
         case detected(stationName: String, distanceLabel: String?, isSelected: Bool)
         case locating
+        case retryLocate
         case needsPermission(isDenied: Bool)
     }
 
@@ -2222,7 +2278,7 @@ private struct NearestStationBannerCard: View {
 
     private var leadingIconName: String {
         switch mode {
-        case .detected, .locating:
+        case .detected, .locating, .retryLocate:
             return "location.fill"
         case .needsPermission(let isDenied):
             return isDenied ? "location.slash.fill" : "location.fill"
@@ -2235,6 +2291,8 @@ private struct NearestStationBannerCard: View {
             return stationName
         case .locating:
             return "Finding nearest station…"
+        case .retryLocate:
+            return "Tap to retry nearest station"
         case .needsPermission:
             return "Nearest station to your location"
         }
@@ -2271,6 +2329,17 @@ private struct NearestStationBannerCard: View {
             ProgressView()
                 .controlSize(.small)
                 .padding(.horizontal, 8)
+        case .retryLocate:
+            HStack(spacing: 4) {
+                Image(systemName: "location.fill")
+                    .font(.caption2.weight(.bold))
+                Text("Locate")
+                    .font(.caption.weight(.bold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .liquidGlassCapsule(tint: .accentColor, interactive: true)
         case .needsPermission(let isDenied):
             HStack(spacing: 4) {
                 Image(systemName: isDenied ? "gearshape.fill" : "location.fill")

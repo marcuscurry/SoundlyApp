@@ -21,17 +21,55 @@ enum CommuteAlertService {
     static func saveAlerts(_ alerts: [CommuteAlert], defaults: UserDefaults = SharedStore.defaults) {
         if let data = CommuteAlert.encodeList(alerts) {
             defaults.set(data, forKey: SharedStore.commuteAlertsKey)
+            if let activeUID = SharedStore.activeSignedInUID(in: defaults) {
+                defaults.set(data, forKey: SharedStore.scopedKey(SharedStore.commuteAlertsKey, forUID: activeUID))
+            }
         }
     }
 
     private static func savedRoute(id: String, defaults: UserDefaults) -> SavedRoute? {
         let raw = defaults.string(forKey: SharedStore.savedRoutesKey) ?? "[]"
-        return SavedRoute.decodeList(from: raw).first { $0.id == id }
+        let allRoutes = SavedRoute.decodeList(from: raw)
+        let activeRoutes = ProAccessRules.partitionedRoutes(
+            allRoutes,
+            isPro: ProAccessRules.isProEnabled(in: defaults)
+        ).active
+        return activeRoutes.first { $0.id == id }
+    }
+
+    private static func resolvedRoute(for alert: CommuteAlert, defaults: UserDefaults) -> SavedRoute? {
+        guard let base = savedRoute(id: alert.routeID, defaults: defaults) else { return nil }
+        return alert.resolvedRoute(matching: base)
     }
 
     /// Scheduled ride time between the alert's saved-route origin and destination (0 if unknown).
     static func rideMinutes(for alert: CommuteAlert, defaults: UserDefaults = SharedStore.defaults) -> Int {
-        savedRoute(id: alert.routeID, defaults: defaults)?.plan?.rideMinutes ?? 0
+        resolvedRoute(for: alert, defaults: defaults)?.plan?.rideMinutes ?? 0
+    }
+
+    /// Removes all saved alerts tied to a deleted `SavedRoute` and refreshes scheduled notifications.
+    static func removeAlerts(forRouteID routeID: String, defaults: UserDefaults = SharedStore.defaults) async {
+        let existing = loadAlerts(defaults: defaults)
+        let remaining = existing.filter { $0.routeID != routeID }
+        guard remaining.count != existing.count else { return }
+        saveAlerts(remaining, defaults: defaults)
+        await rescheduleAll(defaults: defaults)
+    }
+
+    /// Cancels all pending weekly commute reminders and background delay-check tasks (used on sign-out / delete).
+    static func cancelAllScheduledNotificationsAndTasks() async {
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: backgroundTaskIdentifier)
+        let center = UNUserNotificationCenter.current()
+        let pending = await center.pendingNotificationRequests()
+        let matching = pending.map(\.identifier).filter { $0.hasPrefix(requestPrefix) }
+        if !matching.isEmpty {
+            center.removePendingNotificationRequests(withIdentifiers: matching)
+        }
+        let delivered = await center.deliveredNotifications()
+        let deliveredMatching = delivered.map { $0.request.identifier }.filter { $0.hasPrefix(requestPrefix) }
+        if !deliveredMatching.isEmpty {
+            center.removeDeliveredNotifications(withIdentifiers: deliveredMatching)
+        }
     }
 
     // MARK: - Background Task
@@ -99,7 +137,7 @@ enum CommuteAlertService {
         let alerts = loadAlerts(defaults: defaults)
 
         for alert in alerts where alert.isEnabled && alert.notifyLeaveNow {
-            guard let route = savedRoute(id: alert.routeID, defaults: defaults) else { continue }
+            guard let route = resolvedRoute(for: alert, defaults: defaults) else { continue }
             let ride = route.plan?.rideMinutes ?? 0
             let originName = TransitActivityAttributes.compactStationTitle(route.originStationID)
             let destinationName = TransitActivityAttributes.compactStationTitle(route.destinationStationID)
@@ -149,7 +187,7 @@ enum CommuteAlertService {
         let api = TransitAPI()
         for alert in loadAlerts(defaults: defaults) {
             if Task.isCancelled { return }
-            guard let route = savedRoute(id: alert.routeID, defaults: defaults),
+            guard let route = resolvedRoute(for: alert, defaults: defaults),
                   let plan = route.plan,
                   let trainDate = CommuteAlertPlanner.boardingDateInDelayCheckWindow(
                       alert: alert,

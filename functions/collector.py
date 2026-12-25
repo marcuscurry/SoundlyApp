@@ -30,6 +30,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 OBA_BASE_URL = "https://api.pugetsound.onebusaway.org/api/where"
+SOUNDLY_USER_AGENT = "SoundlyTransit/1.0 (+https://www.rozar.net/soundly; support@rozar.net)"
 DEFAULT_COLLECT_ROUTE_IDS = ("40_100479", "40_2LINE")
 COLLECT_ROUTE_ID = os.environ.get("COLLECT_ROUTE_ID", "40_100479")
 REQUEST_TIMEOUT_SECONDS = 15
@@ -132,6 +133,7 @@ def fetch_trips_for_route(api_key: str, route_id: str = COLLECT_ROUTE_ID) -> dic
         resp = requests.get(
             f"{OBA_BASE_URL}/trips-for-route/{encoded_route_id}.json",
             params={"key": api_key, "includeStatus": "true", "includeSchedule": "true"},
+            headers={"User-Agent": SOUNDLY_USER_AGENT},
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
         resp.raise_for_status()

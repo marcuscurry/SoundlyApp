@@ -32,21 +32,36 @@ FRESH_TTL_SECONDS = 6
 L2_FRESH_TTL_SECONDS = 8
 L2_WRITE_MIN_INTERVAL_SECONDS = 30
 STALE_FALLBACK_MAX_SECONDS = 180
+L3_FALLBACK_MAX_AGE_SECONDS = 36 * 3600
+
+SOUNDLY_USER_AGENT = "SoundlyTransit/1.0 (+https://www.rozar.net/soundly; support@rozar.net)"
 
 CANONICAL_MINUTES_BEFORE = 2
 CANONICAL_SHORT_MINUTES_AFTER = 60
 CANONICAL_LONG_MINUTES_AFTER = 120
 
-# Strict allowlist for OneBusAway stop IDs (e.g. `40_990003`, `40_N23-T1`, `1_75403`).
-# Blocks `../` path traversal into other authenticated OneBusAway endpoints and prevents cache stuffing.
+# Strict allowlist for Soundly's 72 Sound Transit 1 Line & 2 Line platform stop IDs.
+# Blocks `../` path traversal, non-Link bus stop scraping, and cache-busting attacks against OBA_API_KEY.
 STOP_ID_PATTERN = re.compile(r"^[0-9]{1,4}_[A-Za-z0-9_-]{1,32}$")
 _URL_KEY_PARAM_RE = re.compile(r"([?&]key=)[^&\s\"']+", re.IGNORECASE)
+_ALLOWED_LINK_STOP_IDS: frozenset[str] | None = None
+
+
+def allowed_link_stop_ids() -> frozenset[str]:
+    global _ALLOWED_LINK_STOP_IDS
+    if _ALLOWED_LINK_STOP_IDS is None:
+        import eta_model
+
+        _ALLOWED_LINK_STOP_IDS = frozenset(eta_model.STOP_METADATA.keys())
+    return _ALLOWED_LINK_STOP_IDS
 
 
 def is_valid_stop_id(stop_id: str | None) -> bool:
     if not isinstance(stop_id, str):
         return False
-    return STOP_ID_PATTERN.fullmatch(stop_id) is not None
+    if STOP_ID_PATTERN.fullmatch(stop_id) is None:
+        return False
+    return stop_id in allowed_link_stop_ids()
 
 
 def canonicalize_window(minutes_before: int, minutes_after: int) -> tuple[int, int]:
@@ -82,10 +97,13 @@ def _get_key_lock(cache_key: tuple[str, int, int]) -> threading.Lock:
     with _FLIGHT_MAP_LOCK:
         lock = _KEY_LOCKS.get(cache_key)
         if lock is None:
+            if len(_KEY_LOCKS) > 512:
+                # Prune only idle locks so held single-flight locks are never evicted mid-flight.
+                for existing_key in list(_KEY_LOCKS.keys()):
+                    existing_lock = _KEY_LOCKS.get(existing_key)
+                    if existing_lock is not None and not existing_lock.locked():
+                        _KEY_LOCKS.pop(existing_key, None)
             lock = threading.Lock()
-            # Prevent unbounded lock growth if arbitrary stopIds are queried.
-            if len(_KEY_LOCKS) > 2048:
-                _KEY_LOCKS.clear()
             _KEY_LOCKS[cache_key] = lock
         return lock
 
@@ -245,8 +263,15 @@ def synthesize_l3_static_fallback(
         if not snap.exists:
             return None
         doc = snap.to_dict() or {}
-        departures = doc.get("departures") or []
         now_ms = int(now_epoch * 1000)
+        generated_at_ms = int(doc.get("generated_at_ms") or 0)
+        if generated_at_ms <= 0 or (now_ms - generated_at_ms) > (L3_FALLBACK_MAX_AGE_SECONDS * 1000):
+            print(
+                f"get_arrivals l3_fallback_stale stop_id={stop_id} generated_at_ms={generated_at_ms}",
+                flush=True,
+            )
+            return None
+        departures = doc.get("departures") or []
         window_start_ms = now_ms - (minutes_before * 60 * 1000)
         window_end_ms = now_ms + (minutes_after * 60 * 1000)
 
@@ -353,6 +378,8 @@ def resolve_arrivals(
         )
 
     # Single-Flight Coalescing Lock per `(stop_id, minutes_before, minutes_after)`.
+    deferred_shadow_flush = None
+    live_result: tuple[str, int, dict[str, str]] | None = None
     key_lock = _get_key_lock(cache_key)
     with key_lock:
         now = now_fn()
@@ -413,6 +440,7 @@ def resolve_arrivals(
                     "minutesBefore": minutes_before,
                     "minutesAfter": minutes_after,
                 },
+                headers={"User-Agent": SOUNDLY_USER_AGENT},
                 timeout=request_timeout_sec,
             )
             resp.raise_for_status()
@@ -429,12 +457,16 @@ def resolve_arrivals(
                 try:
                     import eta_shadow
 
-                    served_body, applied_eta_model, _ = eta_shadow.process_oba_stop_response(
-                        resp.text,
-                        stop_id=stop_id,
-                        fs_client=fs_client,
-                        now_fn=now_fn,
+                    served_body, applied_eta_model, _, deferred_rows = (
+                        eta_shadow.process_oba_stop_response_deferred(
+                            resp.text,
+                            stop_id=stop_id,
+                            fs_client=fs_client,
+                            now_fn=now_fn,
+                        )
                     )
+                    if deferred_rows:
+                        deferred_shadow_flush = (eta_shadow, deferred_rows)
                 except Exception as shadow_exc:
                     print(
                         f"get_arrivals eta_hook_skip stop_id={stop_id} error={type(shadow_exc).__name__}",
@@ -463,7 +495,7 @@ def resolve_arrivals(
                     winner["l2_synced_at"] = winner["created_at"]
                     winner["l2_observed_ms"] = winner["observed_at_ms"]
             print(f"get_arrivals success stop_id={stop_id} elapsed_ms={elapsed_ms}", flush=True)
-            return (
+            live_result = (
                 winner["body"],
                 200,
                 _headers(
@@ -479,40 +511,54 @@ def resolve_arrivals(
                 flush=True,
             )
 
-        # Tier 3b (AP Partition Tolerance): Serve Stale-While-Revalidate L1/L2 up to 180s old!
-        if cached_l1 is None and cached_l2 is None:
-            cached_l2 = read_l2_cache(cache_key, fs_client=fs_client)
-        best_stale = cached_l1 or cached_l2
-        if best_stale and (now - best_stale["created_at"] <= STALE_FALLBACK_MAX_SECONDS):
-            print(f"get_arrivals stale_fallback_hit stop_id={stop_id}", flush=True)
+        if live_result is None:
+            # Tier 3b (AP Partition Tolerance): Serve Stale-While-Revalidate L1/L2 up to 180s old!
+            if cached_l1 is None and cached_l2 is None:
+                cached_l2 = read_l2_cache(cache_key, fs_client=fs_client)
+            best_stale = cached_l1 or cached_l2
+            if best_stale and (now - best_stale["created_at"] <= STALE_FALLBACK_MAX_SECONDS):
+                print(f"get_arrivals stale_fallback_hit stop_id={stop_id}", flush=True)
+                return (
+                    best_stale["body"],
+                    200,
+                    _headers(
+                        "L2_STALE_FALLBACK",
+                        best_stale.get("observed_at_ms", int(best_stale["created_at"] * 1000)),
+                        best_stale["created_at"],
+                    ),
+                )
+
+            # Tier 3c (Deep Outage AP Failover): Synthesize static GTFS scheduled arrivals!
+            static_body = synthesize_l3_static_fallback(
+                stop_id=stop_id,
+                minutes_before=minutes_before,
+                minutes_after=minutes_after,
+                now_epoch=now,
+                fs_client=fs_client,
+            )
+            if static_body is not None:
+                print(f"get_arrivals l3_static_gtfs_hit stop_id={stop_id}", flush=True)
+                return (
+                    static_body,
+                    200,
+                    _headers("L3_STATIC_GTFS", int(now * 1000), now),
+                )
+
             return (
-                best_stale["body"],
-                200,
-                _headers(
-                    "L2_STALE_FALLBACK",
-                    best_stale.get("observed_at_ms", int(best_stale["created_at"] * 1000)),
-                    best_stale["created_at"],
-                ),
+                '{"error": "Live arrivals are temporarily unavailable"}',
+                502,
+                {"X-Soundly-Source": "UPSTREAM_UNAVAILABLE"},
             )
 
-        # Tier 3c (Deep Outage AP Failover): Synthesize static GTFS scheduled arrivals!
-        static_body = synthesize_l3_static_fallback(
-            stop_id=stop_id,
-            minutes_before=minutes_before,
-            minutes_after=minutes_after,
-            now_epoch=now,
-            fs_client=fs_client,
-        )
-        if static_body is not None:
-            print(f"get_arrivals l3_static_gtfs_hit stop_id={stop_id}", flush=True)
-            return (
-                static_body,
-                200,
-                _headers("L3_STATIC_GTFS", int(now * 1000), now),
+    # Flush shadow BigQuery rows outside `key_lock` so coalesced requests return immediately from L1.
+    if deferred_shadow_flush is not None:
+        shadow_mod, rows_to_flush = deferred_shadow_flush
+        try:
+            shadow_mod.flush_shadow_predictions(rows_to_flush)
+        except Exception as flush_exc:
+            print(
+                f"get_arrivals eta_flush_skip stop_id={stop_id} error={type(flush_exc).__name__}",
+                flush=True,
             )
 
-        return (
-            '{"error": "Live arrivals are temporarily unavailable"}',
-            502,
-            {"X-Soundly-Source": "UPSTREAM_UNAVAILABLE"},
-        )
+    return live_result

@@ -506,19 +506,42 @@ final class SoundlyTests: XCTestCase {
         XCTAssertFalse(TransitMethod.line1.isCurrentlyClosedForNight(at: makeSeattleDate(4, 45)))
         XCTAssertFalse(TransitMethod.line1.isCurrentlyClosedForNight(at: makeSeattleDate(5, 00)))
 
-        // Line 2 closed 9:30 PM to 5:30 AM PT
+        // Line 2 closed 1:00 AM to 5:00 AM PT (full late-evening Link service)
         XCTAssertFalse(TransitMethod.line2.isCurrentlyClosedForNight(at: makeSeattleDate(12, 00)))
-        XCTAssertFalse(TransitMethod.line2.isCurrentlyClosedForNight(at: makeSeattleDate(21, 29)))
-        XCTAssertTrue(TransitMethod.line2.isCurrentlyClosedForNight(at: makeSeattleDate(21, 30)))
-        XCTAssertTrue(TransitMethod.line2.isCurrentlyClosedForNight(at: makeSeattleDate(0, 00)))
-        XCTAssertTrue(TransitMethod.line2.isCurrentlyClosedForNight(at: makeSeattleDate(5, 29)))
-        XCTAssertFalse(TransitMethod.line2.isCurrentlyClosedForNight(at: makeSeattleDate(5, 30)))
+        XCTAssertFalse(TransitMethod.line2.isCurrentlyClosedForNight(at: makeSeattleDate(22, 30)))
+        XCTAssertFalse(TransitMethod.line2.isCurrentlyClosedForNight(at: makeSeattleDate(0, 30)))
+        XCTAssertTrue(TransitMethod.line2.isCurrentlyClosedForNight(at: makeSeattleDate(1, 00)))
+        XCTAssertTrue(TransitMethod.line2.isCurrentlyClosedForNight(at: makeSeattleDate(4, 59)))
+        XCTAssertFalse(TransitMethod.line2.isCurrentlyClosedForNight(at: makeSeattleDate(5, 00)))
 
-        // Cross-timezone check: 9:45 PM Central Time is 7:45 PM in Seattle -> Line 2 must be OPEN
+        // Cross-timezone check: 3:30 AM Central Time is 1:30 AM in Seattle -> Line 2 must be CLOSED;
+        // 9:45 PM Central Time is 7:45 PM in Seattle -> Line 2 must be OPEN.
         var centralCalendar = Calendar(identifier: .gregorian)
         centralCalendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Chicago"))
+        let central330AM = try XCTUnwrap(centralCalendar.date(from: DateComponents(year: 2026, month: 11, day: 27, hour: 3, minute: 30)))
+        XCTAssertTrue(TransitMethod.line2.isCurrentlyClosedForNight(at: central330AM))
         let central945PM = try XCTUnwrap(centralCalendar.date(from: DateComponents(year: 2026, month: 11, day: 27, hour: 21, minute: 45)))
         XCTAssertFalse(TransitMethod.line2.isCurrentlyClosedForNight(at: central945PM))
+    }
+
+    func testLiveActivityStageFloorReleasesWhenPhoneLockedOrTrainArrived() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let state = TransitActivityAttributes.ContentState(
+            trackingStartDate: now.addingTimeInterval(-120),
+            arrivalDate: now.addingTimeInterval(65),
+            status: "On time",
+            realtimeApproachText: "In transit to Pioneer Square",
+            realtimeUpdatedAt: now,
+            milestones: [],
+            minimumRemainingSeconds: 67
+        )
+
+        // Fresh foreground poll (<= 25s) enforces the 67s floor.
+        XCTAssertEqual(state.effectiveMinimumRemainingSeconds(at: now.addingTimeInterval(10)), 67)
+        // Once locked (> 25s without foreground refresh), floor releases so Lock Screen never freezes at 1:07.
+        XCTAssertEqual(state.effectiveMinimumRemainingSeconds(at: now.addingTimeInterval(35)), 0)
+        // Past arrival time, floor is always 0.
+        XCTAssertEqual(state.effectiveMinimumRemainingSeconds(at: now.addingTimeInterval(70)), 0)
     }
 
     func testQuickStartShowsNearestStationWhenLocationAuthorized() throws {

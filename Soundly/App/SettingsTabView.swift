@@ -1101,6 +1101,7 @@ struct NotificationsAndTrackingSettingsView: View {
     @State private var notificationPermissionStatus: NotificationPermissionStatus = .notDetermined
     @State private var locationPermissionStatus: LocationPermissionStatus = .notDetermined
     @State private var areLiveActivitiesEnabled = true
+    @StateObject private var locationPromptStore = UserLocationStore()
 
     @AppStorage(SharedStore.departureAlertLeadMinutesKey, store: SharedStore.defaults)
     private var departureAlertLeadMinutes = SharedStore.defaultDepartureLeadMinutes
@@ -1217,6 +1218,9 @@ struct NotificationsAndTrackingSettingsView: View {
                 }
             }
         }
+        .onChange(of: locationPromptStore.authorizationStatus) { _, newStatus in
+            locationPermissionStatus = LocationPermissionStatus.from(newStatus)
+        }
     }
 
     private var notificationPermissionRow: some View {
@@ -1248,7 +1252,7 @@ struct NotificationsAndTrackingSettingsView: View {
     }
 
     private var locationPermissionRow: some View {
-        Button(action: openAppSettings) {
+        Button(action: handleLocationPermissionTap) {
             HStack(spacing: 14) {
                 SettingsIconBadge(
                     systemImage: locationPermissionStatus == .denied ? "location.slash.fill" : "location.fill",
@@ -1311,7 +1315,12 @@ struct NotificationsAndTrackingSettingsView: View {
         case .enabled:
             SettingsStatusPill(title: "Enabled", icon: "checkmark.circle.fill", tint: .green)
         case .notDetermined:
-            SettingsStatusPill(title: "Settings", icon: "arrow.up.right", tint: .accentColor)
+            Text("Allow")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .liquidGlassCapsule(tint: .accentColor, interactive: true)
         case .denied:
             SettingsStatusPill(title: "Off", icon: "arrow.up.right", tint: .orange)
         }
@@ -1339,6 +1348,16 @@ struct NotificationsAndTrackingSettingsView: View {
         }
     }
 
+    private func handleLocationPermissionTap() {
+        HapticFeedback.playImpact(style: .light)
+        switch locationPermissionStatus {
+        case .notDetermined:
+            locationPromptStore.requestAuthorizationIfNeeded()
+        case .enabled, .denied:
+            openAppSettings()
+        }
+    }
+
     private func openNotificationSettings() {
         let urlString = UIApplication.openNotificationSettingsURLString
         guard let url = URL(string: urlString) ?? URL(string: UIApplication.openSettingsURLString) else {
@@ -1361,7 +1380,6 @@ struct AboutAndLegalSettingsView: View {
     private var tipStore = OnboardingTipStore.shared
 
     @State private var isShowingManageSubscriptions = false
-    @State private var isShowingOfferCodeRedemption = false
     @State private var didReplayTutorials = false
     @State private var didPresentWhatsNew = false
 
@@ -1372,6 +1390,12 @@ struct AboutAndLegalSettingsView: View {
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 22) {
+                if let statusMessage = subscriptionManager.statusMessage {
+                    aboutFeedbackBanner(message: statusMessage, systemImage: "checkmark.circle.fill", tint: .green)
+                } else if let errorMessage = subscriptionManager.errorMessage {
+                    aboutFeedbackBanner(message: errorMessage, systemImage: "exclamationmark.triangle.fill", tint: .orange)
+                }
+
                 // 1. Billing, Restore & Offer Codes
                 VStack(alignment: .leading, spacing: 10) {
                     SettingsSectionHeader(title: "Purchases & Billing")
@@ -1434,7 +1458,7 @@ struct AboutAndLegalSettingsView: View {
 
                         Button {
                             HapticFeedback.playImpact(style: .light)
-                            isShowingOfferCodeRedemption = true
+                            subscriptionManager.requestOfferCodeRedemption()
                         } label: {
                             HStack(spacing: 14) {
                                 SettingsIconBadge(systemImage: "ticket.fill", tint: .indigo)
@@ -1688,13 +1712,19 @@ struct AboutAndLegalSettingsView: View {
         .navigationTitle("About & Legal")
         .navigationBarTitleDisplayMode(.inline)
         .manageSubscriptionsSheet(isPresented: $isShowingManageSubscriptions)
-        .offerCodeRedemption(isPresented: $isShowingOfferCodeRedemption) { result in
-            if case .success = result {
-                Task {
-                    await subscriptionManager.refreshEntitlements()
-                }
-            }
+    }
+
+    private func aboutFeedbackBanner(message: String, systemImage: String, tint: Color) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: systemImage)
+                .foregroundStyle(tint)
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(.primary)
+            Spacer(minLength: 0)
         }
+        .padding(14)
+        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private func externalLinkRow(

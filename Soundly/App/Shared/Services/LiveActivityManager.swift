@@ -93,7 +93,9 @@ final class LiveActivityManager {
                 )
             }
         } catch {
+            #if DEBUG
             print("Failed to start Live Activity: \(error.localizedDescription)")
+            #endif
         }
     }
 

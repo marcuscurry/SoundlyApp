@@ -35,6 +35,13 @@ final class SubscriptionManager {
     /// Controls global paywall presentation (e.g. from `soundly://pro` widget deep links).
     var presentedPaywallTrigger: PaywallEntryTrigger?
 
+    /// Controls root-level App Store offer-code redemption sheet presentation so it never collides
+    /// with an already-presented SwiftUI paywall `.sheet`.
+    var isPresentingOfferCodeRedemption = false
+
+    @ObservationIgnored private var wasProBeforeOfferCodeSheet = false
+    @ObservationIgnored private var pendingOfferCodePresentTask: Task<Void, Never>?
+
     #if DEBUG
     var debugOverride: DebugProOverride {
         didSet {
@@ -102,6 +109,8 @@ final class SubscriptionManager {
     func stopObservingUpdates() {
         updatesTask?.cancel()
         updatesTask = nil
+        pendingOfferCodePresentTask?.cancel()
+        pendingOfferCodePresentTask = nil
     }
 
     nonisolated deinit {}
@@ -244,7 +253,19 @@ final class SubscriptionManager {
                 }
 
                 await transaction.finish()
+                #if DEBUG
+                if debugOverride == .forceFree {
+                    debugOverride = .storeKit
+                }
+                #endif
                 await refreshEntitlements()
+
+                if !storeKitPlan.isPro && hasEntitlementLinkedToAnotherAccount {
+                    let message = "This Apple Account's Soundly Pro plan is linked to another Soundly account. Sign in to that account to access Pro."
+                    errorMessage = message
+                    HapticFeedback.playNotification(type: .warning)
+                    return .failed(message)
+                }
 
                 let unlockedPlan = SoundlyProProductID(rawValue: product.id)?.planKind ?? storeKitPlan
                 if unlockedPlan == .lifetime && hadAutoRenewingPlanBeforePurchase {
@@ -283,6 +304,11 @@ final class SubscriptionManager {
             try await AppStore.sync()
             await refreshEntitlements()
             if storeKitPlan.isPro {
+                #if DEBUG
+                if debugOverride == .forceFree {
+                    debugOverride = .storeKit
+                }
+                #endif
                 HapticFeedback.playNotification(type: .success)
                 AppAnalytics.logProRestored(plan: storeKitPlan.rawValue)
                 statusMessage = "Restored \(storeKitPlan.displayName)."
@@ -296,6 +322,81 @@ final class SubscriptionManager {
         }
     }
 
+    /// Dismisses any active paywall sheet first (avoiding UIKit's nested modal presentation conflict)
+    /// and presents Apple's native StoreKit Offer Code Redemption sheet on the root window scene.
+    func requestOfferCodeRedemption(sheetDismissDelayNanoseconds: UInt64 = 360_000_000) {
+        pendingOfferCodePresentTask?.cancel()
+        pendingOfferCodePresentTask = nil
+        clearMessages()
+        wasProBeforeOfferCodeSheet = storeKitPlan.isPro
+
+        if presentedPaywallTrigger != nil {
+            presentedPaywallTrigger = nil
+            pendingOfferCodePresentTask = Task { @MainActor [weak self] in
+                if sheetDismissDelayNanoseconds > 0 {
+                    try? await Task.sleep(nanoseconds: sheetDismissDelayNanoseconds)
+                }
+                guard !Task.isCancelled, let self else { return }
+                self.isPresentingOfferCodeRedemption = true
+            }
+        } else {
+            isPresentingOfferCodeRedemption = true
+        }
+    }
+
+    /// Handles completion of SwiftUI's `.offerCodeRedemption` sheet, polling entitlements briefly to catch
+    /// asynchronous `storekitd` grant propagation and surfacing clear success or error feedback.
+    func handleOfferCodeRedemptionCompletion(
+        _ result: Result<Void, any Error>,
+        followUpDelaysNanoseconds: [UInt64] = [450_000_000, 1_100_000_000]
+    ) async {
+        switch result {
+        case .failure(let error):
+            if Self.isOfferCodeUserCancellation(error) {
+                return
+            }
+            errorMessage = "Couldn't open Offer Code redemption right now (\(error.localizedDescription)). You can also redeem codes in the App Store app."
+
+        case .success:
+            await refreshEntitlements()
+            if !storeKitPlan.isPro {
+                for delay in followUpDelaysNanoseconds where delay > 0 {
+                    try? await Task.sleep(nanoseconds: delay)
+                    guard !Task.isCancelled else { return }
+                    await refreshEntitlements()
+                    if storeKitPlan.isPro {
+                        break
+                    }
+                }
+            }
+
+            if storeKitPlan.isPro {
+                #if DEBUG
+                if debugOverride == .forceFree {
+                    debugOverride = .storeKit
+                }
+                #endif
+                if !wasProBeforeOfferCodeSheet {
+                    wasProBeforeOfferCodeSheet = true
+                    HapticFeedback.playNotification(type: .success)
+                    AppAnalytics.logProPurchaseCompleted(productID: "offer_code_\(storeKitPlan.rawValue)")
+                    statusMessage = "Offer code redeemed — Welcome to Soundly Pro!"
+                }
+            }
+        }
+    }
+
+    private static func isOfferCodeUserCancellation(_ error: any Error) -> Bool {
+        if let skError = error as? StoreKitError, case .userCancelled = skError {
+            return true
+        }
+        let nsError = error as NSError
+        if nsError.domain == SKErrorDomain && nsError.code == SKError.paymentCancelled.rawValue {
+            return true
+        }
+        return false
+    }
+
     func setActiveUser(uid: String?) {
         let trimmed = uid?.trimmingCharacters(in: .whitespacesAndNewlines)
         let isGuestScope = (trimmed == SharedStore.guestSessionUID)
@@ -306,9 +407,26 @@ final class SubscriptionManager {
         activeFirebaseUID = normalizedFirebaseUID
 
         if !hasActiveLocalSession {
+            clearMessages()
+            presentedPaywallTrigger = nil
+            storeKitPlan = .free
+            hasActiveAutoRenewingSubscription = false
+            hasEntitlementLinkedToAnotherAccount = false
+            isInBillingRetry = false
+            gracePeriodExpirationDate = nil
+            expirationDate = nil
             defaults.removeObject(forKey: SharedStore.isProUnlockedKey)
             handleEffectiveEntitlementChange()
         } else if firebaseUIDChanged || isGuestScope {
+            if firebaseUIDChanged {
+                clearMessages()
+                storeKitPlan = .free
+                hasActiveAutoRenewingSubscription = false
+                hasEntitlementLinkedToAnotherAccount = false
+                isInBillingRetry = false
+                gracePeriodExpirationDate = nil
+                expirationDate = nil
+            }
             Task { [weak self] in
                 await self?.refreshEntitlements()
             }

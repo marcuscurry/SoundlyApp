@@ -419,7 +419,7 @@ service cloud.firestore {
         areImmutableFieldsUnchanged(['uid', 'createdAt']) &&
         isValidUserProfile(request.resource.data, userId);
 
-      allow delete: if isOwner(userId) && isDocOwner();
+      allow delete: if isOwner(userId) && (resource == null || isDocOwner());
     }
 
     match /users/{userId}/media/avatar {
@@ -437,7 +437,7 @@ service cloud.firestore {
         areImmutableFieldsUnchanged(['uid', 'createdAt']) &&
         isValidUserAvatar(request.resource.data, userId);
 
-      allow delete: if isOwner(userId) && isDocOwner();
+      allow delete: if isOwner(userId) && (resource == null || isDocOwner());
     }
 
     match /feedback/{feedbackId} {

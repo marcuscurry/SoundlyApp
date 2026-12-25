@@ -125,4 +125,56 @@ final class CommuteAlertPlannerTests: XCTestCase {
         XCTAssertEqual(message.title, "Be at Capitol Hill by 8:35 AM")
         XCTAssertEqual(message.body, "Your train leaves in 1 hr to arrive at Westlake by 9:00 AM. · Work")
     }
+
+    func testPinnedDirectionPreservedWhenSavedRouteIsSwapped() {
+        let morningRoute = SavedRoute(
+            id: "route-1",
+            name: "Commute",
+            transitMethod: .line1,
+            originStationID: "Capitol Hill Station",
+            destinationStationID: "Westlake Station"
+        )
+        let alert = CommuteAlert(
+            routeID: morningRoute.id,
+            originStationID: morningRoute.originStationID,
+            destinationStationID: morningRoute.destinationStationID,
+            transitMethod: morningRoute.transitMethod
+        )
+
+        // Rider taps `↔` on Saved Routes tab for the evening ride home.
+        let swappedEveningRoute = morningRoute.reversedDirection()
+        let resolved = alert.resolvedRoute(matching: swappedEveningRoute)
+        XCTAssertEqual(resolved.originStationID, "Capitol Hill Station")
+        XCTAssertEqual(resolved.destinationStationID, "Westlake Station")
+    }
+
+    func testCommuteAlertsScopedPerUserAndMigratedFromGuest() throws {
+        let suiteName = "net.rozar.soundly.tests.commute.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        SharedStore.activateGuestSession(in: defaults)
+        let guestAlert = CommuteAlert(
+            id: "guest-alert",
+            routeID: "r1",
+            originStationID: "Northgate Station",
+            destinationStationID: "Westlake Station"
+        )
+        CommuteAlertService.saveAlerts([guestAlert], defaults: defaults)
+        XCTAssertEqual(CommuteAlertService.loadAlerts(defaults: defaults).map(\.id), ["guest-alert"])
+
+        // Upgrading Guest -> brand-new account A migrates the guest commute alert.
+        SharedStore.migrateGuestScopeToSignedInUserIfUninitialized(targetUID: "uid-A", in: defaults)
+        SharedStore.deactivateGuestSession(preserveGuestCache: false, in: defaults)
+        SharedStore.activateUserSession(uid: "uid-A", in: defaults)
+        XCTAssertEqual(CommuteAlertService.loadAlerts(defaults: defaults).map(\.id), ["guest-alert"])
+
+        // Switching to account B isolates alerts so account A's alerts do not leak.
+        SharedStore.activateUserSession(uid: "uid-B", in: defaults)
+        XCTAssertTrue(CommuteAlertService.loadAlerts(defaults: defaults).isEmpty)
+
+        // Switching back to account A restores account A's commute alert.
+        SharedStore.activateUserSession(uid: "uid-A", in: defaults)
+        XCTAssertEqual(CommuteAlertService.loadAlerts(defaults: defaults).map(\.id), ["guest-alert"])
+    }
 }

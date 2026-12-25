@@ -198,6 +198,10 @@ enum SharedStore {
             defaults.set(recents, forKey: scopedKey(recentStationIDsKey, forUID: trimmed))
         }
 
+        if let commuteAlertsData = defaults.data(forKey: scopedKey(commuteAlertsKey, forUID: guestSessionUID)) {
+            defaults.set(commuteAlertsData, forKey: scopedKey(commuteAlertsKey, forUID: trimmed))
+        }
+
         if let dismissedTips = defaults.stringArray(forKey: scopedKey(dismissedOnboardingTipsKey, forUID: guestSessionUID)) {
             defaults.set(dismissedTips, forKey: scopedKey(dismissedOnboardingTipsKey, forUID: trimmed))
         }
@@ -331,6 +335,13 @@ enum SharedStore {
             defaults.removeObject(forKey: scopedRecents)
         }
 
+        let scopedCommuteAlerts = scopedKey(commuteAlertsKey, forUID: trimmed)
+        if let alertsData = defaults.data(forKey: commuteAlertsKey) {
+            defaults.set(alertsData, forKey: scopedCommuteAlerts)
+        } else {
+            defaults.removeObject(forKey: scopedCommuteAlerts)
+        }
+
         defaults.set(true, forKey: scopedKey(userScopeInitializedSuffix, forUID: trimmed))
     }
 
@@ -357,6 +368,14 @@ enum SharedStore {
             return
         }
 
+        // Lossless one-time upgrade path for pre-Build 3 testers whose `commuteAlerts_v1` predated per-UID scoping.
+        if previousUID == nil,
+           hasInitializedUserScope(forUID: trimmed, in: defaults),
+           defaults.data(forKey: scopedKey(commuteAlertsKey, forUID: trimmed)) == nil,
+           let legacyAlertsData = defaults.data(forKey: commuteAlertsKey) {
+            defaults.set(legacyAlertsData, forKey: scopedKey(commuteAlertsKey, forUID: trimmed))
+        }
+
         clearActiveUserWorkingKeys(in: defaults)
         defaults.set(trimmed, forKey: activeSignedInUIDKey)
 
@@ -374,6 +393,9 @@ enum SharedStore {
             }
             if let storedRecents = defaults.stringArray(forKey: scopedKey(recentStationIDsKey, forUID: trimmed)) {
                 defaults.set(storedRecents, forKey: recentStationIDsKey)
+            }
+            if let storedCommuteAlerts = defaults.data(forKey: scopedKey(commuteAlertsKey, forUID: trimmed)) {
+                defaults.set(storedCommuteAlerts, forKey: commuteAlertsKey)
             }
         } else {
             defaults.set("[]", forKey: savedRoutesKey)
@@ -415,6 +437,7 @@ enum SharedStore {
             tier2IntegerKeys +
             [
                 recentStationIDsKey,
+                commuteAlertsKey,
                 rideStatsTrackingEnabledKey,
                 dismissedOnboardingTipsKey,
                 unlockedOnboardingMilestonesKey,
@@ -444,6 +467,7 @@ enum SharedStore {
                 profileAvatarBase64Key,
                 persistedWatchedTrainSnapshotKey,
                 promptedWatchedTrainIDsKey,
+                commuteAlertsKey,
             ]
         for key in activeWorkingKeys {
             defaults.removeObject(forKey: key)

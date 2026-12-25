@@ -243,14 +243,24 @@ final class TripWatchStore {
     }
 
     func cancelActiveWatch(clearPendingFeedback: Bool = false) {
-        if let existing = activeWatch {
-            if performSystemSideEffects {
-                if let notificationID = existing.notificationRequestID {
-                    UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [notificationID])
-                }
-                LiveActivityManager.shared.stopAllActivities()
+        let existingNotificationID = activeWatch?.notificationRequestID
+        activeWatch = nil
+
+        if performSystemSideEffects {
+            if let notificationID = existingNotificationID {
+                UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [notificationID])
             }
-            activeWatch = nil
+            Task {
+                let center = UNUserNotificationCenter.current()
+                let pending = await center.pendingNotificationRequests()
+                let watchIDs = pending.map(\.identifier).filter {
+                    $0.hasPrefix("soundly-watch-") || $0.hasPrefix("soundly-home-watch-")
+                }
+                if !watchIDs.isEmpty {
+                    center.removePendingNotificationRequests(withIdentifiers: watchIDs)
+                }
+            }
+            LiveActivityManager.shared.stopAllActivities()
         }
         clearPersistedWatchSnapshot()
         if clearPendingFeedback {

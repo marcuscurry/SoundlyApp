@@ -654,7 +654,7 @@ struct SoundlyProWelcomePassSheet: View {
 
                     quickActionCard(
                         title: "Home Screen Meridian Widgets",
-                        subtitle: "Style your Ogive, Aero, or Vector bullet nose and pin the widget.",
+                        subtitle: "Style your Aero, Chevrons, or 1▲/2▼ Pucks indicator and pin the widget.",
                         actionLabel: "Style",
                         systemImage: "tram.fill",
                         tint: .accentColor,

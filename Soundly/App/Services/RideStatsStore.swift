@@ -216,6 +216,27 @@ final class RideStatsStore {
 
     // MARK: - Multi-User Session Switching & Account Deletion Cleanup
 
+    /// Flushes and detaches the live `"local-guest"` store before moving `ride_stats_local-guest.json`
+    /// into `targetUID`, preventing `setActiveUser` from re-writing `ride_stats_local-guest.json` back onto disk.
+    func migrateGuestStatsToSignedInUser(targetUID rawTargetUID: String, now: Date = .now) {
+        guard let targetUID = Self.normalizedUID(rawTargetUID),
+              targetUID != SharedStore.guestSessionUID else {
+            return
+        }
+
+        if explicitStorageURL == nil && activeUID == SharedStore.guestSessionUID {
+            reconcilePendingSession(now: now, forceCommitIfReachedDestination: false)
+            persistSnapshot()
+            activeUID = nil
+            currentNearbyStationID = nil
+        }
+
+        Self.migrateGuestStatsIfNeeded(toUID: targetUID)
+        try? FileManager.default.removeItem(
+            at: Self.userStorageURL(forUID: SharedStore.guestSessionUID)
+        )
+    }
+
     /// Switches the active on-device stats store to `uid` (or clears active in-memory state when `uid == nil` on sign-out).
     func setActiveUser(uid rawUID: String?, now: Date = .now) {
         guard explicitStorageURL == nil else {

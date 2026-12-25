@@ -369,13 +369,22 @@ def ensure_silver_and_gold_objects(bq_client) -> str:
     return dataset_ref
 
 
-def build_silver_transaction_sql(dataset_ref: str, lookback_days: int = 1) -> str:
+def build_silver_transaction_sql(
+    dataset_ref: str,
+    lookback_days: int = 1,
+    ingested_lookback_hours: int | None = None,
+) -> str:
     """Return multi-statement BigQuery ACID SQL transforming Bronze -> Silver."""
     bronze_tbl = f"{dataset_ref}.{collector.BRONZE_RAW_TABLE_ID}"
     obs_tbl = f"{dataset_ref}.{SILVER_OBS_TABLE}"
     quar_tbl = f"{dataset_ref}.{SILVER_QUARANTINE_TABLE}"
     arr_tbl = f"{dataset_ref}.{SILVER_ARRIVALS_TABLE}"
     alerts_tbl = f"{dataset_ref}.{SILVER_ALERTS_TABLE}"
+    ingested_clause = (
+        f"\n        AND b.ingested_at >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {int(ingested_lookback_hours)} HOUR)"
+        if ingested_lookback_hours is not None and int(ingested_lookback_hours) > 0
+        else ""
+    )
 
     return f"""
     DECLARE min_service_date DATE DEFAULT DATE_SUB(CURRENT_DATE('America/Los_Angeles'), INTERVAL {int(lookback_days)} DAY);
@@ -440,7 +449,7 @@ def build_silver_transaction_sql(dataset_ref: str, lookback_days: int = 1) -> st
         ) AS route_refs
       FROM `{bronze_tbl}` AS b,
       UNNEST(JSON_QUERY_ARRAY(b.raw_payload, '$.data.list')) AS entry
-      WHERE b.service_date_pt >= min_service_date
+      WHERE b.service_date_pt >= min_service_date{ingested_clause}
     ),
     enriched AS (
       SELECT
@@ -658,7 +667,7 @@ def build_silver_transaction_sql(dataset_ref: str, lookback_days: int = 1) -> st
           b.oba_current_time AS seen_at
         FROM `{bronze_tbl}` AS b,
         UNNEST(JSON_QUERY_ARRAY(b.raw_payload, '$.data.references.situations')) AS sit
-        WHERE b.service_date_pt >= min_service_date
+        WHERE b.service_date_pt >= min_service_date{ingested_clause}
           AND JSON_VALUE(sit, '$.id') IS NOT NULL
       )
       SELECT
@@ -1043,14 +1052,22 @@ def export_static_fallback_to_firestore(bq_client=None, fs_client=None) -> int:
     return stops_written
 
 
-def run_silver_elt(lookback_days: int = 1, bq_client=None) -> dict:
+def run_silver_elt(
+    lookback_days: int = 1,
+    ingested_lookback_hours: int | None = 3,
+    bq_client=None,
+) -> dict:
     """Execute hourly ACID Silver transformation in BigQuery."""
     from google.cloud import bigquery
 
     started = time.time()
     bq_client = bq_client or bigquery.Client(location=collector.DATASET_LOCATION)
     dataset_ref = ensure_silver_and_gold_objects(bq_client)
-    sql = build_silver_transaction_sql(dataset_ref, lookback_days=lookback_days)
+    sql = build_silver_transaction_sql(
+        dataset_ref,
+        lookback_days=lookback_days,
+        ingested_lookback_hours=ingested_lookback_hours,
+    )
     bq_client.query(sql, location=collector.DATASET_LOCATION).result()
     elapsed_ms = int((time.time() - started) * 1000)
     print(f"run_silver_elt success lookback_days={lookback_days} elapsed_ms={elapsed_ms}", flush=True)

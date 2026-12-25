@@ -37,6 +37,7 @@ struct FeedbackSheetView: View {
     }
 
     private var canSubmit: Bool {
+        guard authManager.currentUser != nil else { return false }
         guard !feedbackService.isSubmitting else { return false }
         if selectedCategory == .arrivalAccuracy {
             return selectedAccuracyRating != nil
@@ -424,7 +425,21 @@ struct FeedbackSheetView: View {
             HStack(spacing: 10) {
                 Button {
                     HapticFeedback.playImpact(style: .light)
-                    authManager.presentSignInSheet()
+                    feedbackService.deferDraftForSignIn(
+                        FeedbackDraftContext(
+                            initialCategory: selectedCategory,
+                            initialTopic: selectedTopic,
+                            initialMessage: messageText,
+                            entryPoint: draft.entryPoint,
+                            accuracyRating: selectedAccuracyRating,
+                            watchedTrain: draft.watchedTrain
+                        )
+                    )
+                    dismiss()
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(360))
+                        authManager.presentSignInSheet()
+                    }
                 } label: {
                     Label("Sign In", systemImage: "person.fill")
                         .font(.caption.weight(.bold))
@@ -437,7 +452,13 @@ struct FeedbackSheetView: View {
 
                 Button {
                     HapticFeedback.playImpact(style: .light)
-                    openURL(composeSupportMailURL())
+                    let mailURL = composeSupportMailURL()
+                    UIApplication.shared.open(mailURL, options: [:]) { opened in
+                        if !opened {
+                            UIPasteboard.general.string = "support@rozar.net"
+                            errorMessage = "No Mail app configured — copied support@rozar.net to your clipboard."
+                        }
+                    }
                 } label: {
                     Label("Email Support", systemImage: "envelope.fill")
                         .font(.caption.weight(.bold))

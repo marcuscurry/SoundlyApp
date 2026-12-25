@@ -1132,8 +1132,16 @@ private struct SavedRouteEditorView: View {
 
     private func enforceEmojiLimit() {
         let trimmedEmoji = customEmoji.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedEmoji.isEmpty else { return }
-        let limitedEmoji = String(trimmedEmoji.prefix(1))
+        guard !trimmedEmoji.isEmpty else {
+            if !customEmoji.isEmpty {
+                customEmoji = ""
+            }
+            if selectedSymbol.kind == .emoji && !SavedRouteSymbol.presets.contains(selectedSymbol) {
+                selectedSymbol = .default
+            }
+            return
+        }
+        let limitedEmoji = String(trimmedEmoji.suffix(1))
         if customEmoji != limitedEmoji {
             customEmoji = limitedEmoji
         }

@@ -4,11 +4,11 @@ enum ReleaseInfo {
     static let versionName = "Soundly 1.0"
     static let publicScope = "1 Line and 2 Line arrivals for Seattle-area Link riders"
     static let privacySummary = "Use Soundly on device without an account, or sign in with Apple, Google, or email via Firebase Authentication to sync your selected station, saved routes, and preferences with Google Cloud Firestore. Precise location is processed strictly on device."
-    static let dataAttributionSummary = "Real-time arrival predictions and service alerts are powered by Sound Transit and OneBusAway Puget Sound. Location is processed strictly on device to find nearby Link stations."
+    static let dataAttributionSummary = "Real-time arrival predictions and service alerts are powered by Sound Transit and OneBusAway Puget Sound. Soundly is an independent app and is not affiliated with, endorsed by, or sponsored by Sound Transit, King County Metro, or OneBusAway. Location is processed strictly on device to find nearby Link stations."
 
-    static let marketingURL = URL(string: "https://www.rozar.net/soundly")!
-    static let supportURL = URL(string: "https://www.rozar.net/soundly#support")!
-    static let privacyPolicyURL = URL(string: "https://www.rozar.net/soundly/privacy")!
+    static let marketingURL = URL(string: "https://www.rozar.net/soundly/")!
+    static let supportURL = URL(string: "https://www.rozar.net/soundly/#support")!
+    static let privacyPolicyURL = URL(string: "https://www.rozar.net/soundly/privacy/")!
     static let termsOfUseURL = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!
     static let supportEmailURL = URL(string: "mailto:support@rozar.net?subject=Soundly%20Support")!
 

@@ -125,7 +125,24 @@ final class RideLocationTracker: NSObject {
         let alreadyPrompted = defaults.bool(forKey: SharedStore.rideStatsPromptedAlwaysKey)
         if !alreadyPrompted {
             defaults.set(true, forKey: SharedStore.rideStatsPromptedAlwaysKey)
+            var didPresentSystemDialog = false
+            let observer = NotificationCenter.default.addObserver(
+                forName: UIApplication.willResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                didPresentSystemDialog = true
+            }
             locationManager.requestAlwaysAuthorization()
+            // If iOS suppresses the Always upgrade dialog (e.g. during a temporary "Allow Once" session),
+            // fall back automatically to iOS Settings so tapping "Enable Always" never silently no-ops.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(650))
+                NotificationCenter.default.removeObserver(observer)
+                if !didPresentSystemDialog, self?.authorizationStatus != .authorizedAlways {
+                    self?.openSystemSettings()
+                }
+            }
         } else {
             openSystemSettings()
         }

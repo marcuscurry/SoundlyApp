@@ -598,6 +598,8 @@ final class AuthManager {
             try await beforeAuthDelete()
             try await firebaseUser.delete()
             GIDSignIn.sharedInstance.signOut()
+            RideLocationTracker.shared.stopMonitoringAndDeactivate()
+            RideStatsStore.shared.purgeStats(forUID: mappedUser.uid)
             SharedStore.deactivateGuestSession(preserveGuestCache: false, in: defaults)
             SharedStore.purgeUserScope(uid: mappedUser.uid, in: defaults)
             sessionState = .signedOut
@@ -739,7 +741,9 @@ final class AuthManager {
                 in: defaults
             )
             if migrated {
-                RideStatsStore.migrateGuestStatsIfNeeded(toUID: mapped.uid)
+                RideStatsStore.shared.migrateGuestStatsToSignedInUser(targetUID: mapped.uid)
+            } else {
+                RideStatsStore.shared.purgeStats(forUID: SharedStore.guestSessionUID)
             }
             SharedStore.deactivateGuestSession(preserveGuestCache: false, in: defaults)
         }

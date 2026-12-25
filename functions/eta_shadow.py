@@ -46,6 +46,8 @@ MAX_INLINE_FIRESTORE_MODEL_BYTES = 750_000
 _MODEL_LOCK = threading.Lock()
 _CACHED_MODEL: eta_model.GBDTResidualModel | None = None
 _CACHED_MODEL_LOADED_AT: float = 0.0
+_CACHED_MODEL_CHECKED: bool = False
+_CACHED_MODEL_SOURCE: str = ""
 
 _BUFFER_LOCK = threading.Lock()
 _SHADOW_BUFFER: list[dict[str, Any]] = []
@@ -57,7 +59,7 @@ _BQ_LOCK = threading.Lock()
 
 
 def _get_shadow_bq_target(bq_client=None):
-    """Return `(client, shadow_table_ref)`, ensuring schema once per container lifetime."""
+    """Return `(client, shadow_table_ref)` without executing DDL on live user request paths."""
     global _BQ_CLIENT, _SHADOW_TABLE_REF
 
     if bq_client is not None:
@@ -72,7 +74,7 @@ def _get_shadow_bq_target(bq_client=None):
             from google.cloud import bigquery
 
             client = bigquery.Client(location=collector.DATASET_LOCATION)
-            dataset_ref = elt_pipeline.ensure_silver_and_gold_objects(client)
+            dataset_ref = f"{client.project}.{collector.DATASET_ID}"
             _BQ_CLIENT = client
             _SHADOW_TABLE_REF = f"{dataset_ref}.{elt_pipeline.SILVER_SHADOW_PREDS_TABLE}"
         return _BQ_CLIENT, _SHADOW_TABLE_REF
@@ -161,13 +163,20 @@ def load_active_shadow_model(
     now_fn=time.time,
 ) -> eta_model.GBDTResidualModel | None:
     """Load the active shadow GBDT model from local override, Firestore inline bytes, or GCS."""
-    global _CACHED_MODEL, _CACHED_MODEL_LOADED_AT
+    global _CACHED_MODEL, _CACHED_MODEL_LOADED_AT, _CACHED_MODEL_CHECKED, _CACHED_MODEL_SOURCE
 
+    local_path = os.environ.get("ETA_SHADOW_MODEL_PATH", "").strip()
+    source_tag = (
+        f"local:{local_path}"
+        if local_path
+        else (f"fs:{id(fs_client)}" if fs_client is not None else "fs:default")
+    )
     now = now_fn()
     if (
         not force_reload
-        and _CACHED_MODEL is not None
-        and (now - _CACHED_MODEL_LOADED_AT) < MODEL_CACHE_TTL_SECONDS
+        and _CACHED_MODEL_CHECKED
+        and _CACHED_MODEL_SOURCE == source_tag
+        and 0 <= (now - _CACHED_MODEL_LOADED_AT) < MODEL_CACHE_TTL_SECONDS
     ):
         return _CACHED_MODEL
 
@@ -175,12 +184,12 @@ def load_active_shadow_model(
         now = now_fn()
         if (
             not force_reload
-            and _CACHED_MODEL is not None
-            and (now - _CACHED_MODEL_LOADED_AT) < MODEL_CACHE_TTL_SECONDS
+            and _CACHED_MODEL_CHECKED
+            and _CACHED_MODEL_SOURCE == source_tag
+            and 0 <= (now - _CACHED_MODEL_LOADED_AT) < MODEL_CACHE_TTL_SECONDS
         ):
             return _CACHED_MODEL
 
-        local_path = os.environ.get("ETA_SHADOW_MODEL_PATH", "").strip()
         if local_path:
             raw_bytes = Path(local_path).read_bytes()
             if local_path.endswith(".gz"):
@@ -188,6 +197,8 @@ def load_active_shadow_model(
             model = eta_model.GBDTResidualModel.from_dict(json.loads(raw_bytes.decode("utf-8")))
             _CACHED_MODEL = model
             _CACHED_MODEL_LOADED_AT = now
+            _CACHED_MODEL_CHECKED = True
+            _CACHED_MODEL_SOURCE = source_tag
             return model
 
         try:
@@ -201,6 +212,10 @@ def load_active_shadow_model(
                 .get()
             )
             if not snap.exists:
+                _CACHED_MODEL = None
+                _CACHED_MODEL_LOADED_AT = now
+                _CACHED_MODEL_CHECKED = True
+                _CACHED_MODEL_SOURCE = source_tag
                 return None
             doc = snap.to_dict() or {}
             inline_gz = doc.get("model_gzip")
@@ -209,6 +224,8 @@ def load_active_shadow_model(
                 model = eta_model.GBDTResidualModel.from_dict(payload)
                 _CACHED_MODEL = model
                 _CACHED_MODEL_LOADED_AT = now
+                _CACHED_MODEL_CHECKED = True
+                _CACHED_MODEL_SOURCE = source_tag
                 return model
 
             gcs_uri = str(doc.get("gcs_uri") or "")
@@ -228,6 +245,8 @@ def load_active_shadow_model(
                 )
                 _CACHED_MODEL = model
                 _CACHED_MODEL_LOADED_AT = now
+                _CACHED_MODEL_CHECKED = True
+                _CACHED_MODEL_SOURCE = source_tag
                 return model
         except Exception as exc:
             print(f"eta_shadow model_load_skip error={type(exc).__name__}", flush=True)
@@ -405,13 +424,16 @@ def flush_shadow_predictions(
         f"{r.get('service_date')}|{r.get('trip_id')}|{r.get('stop_id')}|{r.get('observed_at')}"
         for r in batch_to_write
     ]
-    errors = client.insert_rows_json(target_table, batch_to_write, row_ids=row_ids)
+    if bq_client is None:
+        errors = client.insert_rows_json(target_table, batch_to_write, row_ids=row_ids, timeout=2.0)
+    else:
+        errors = client.insert_rows_json(target_table, batch_to_write, row_ids=row_ids)
     if errors:
         print(f"eta_shadow bq_insert_warning count={len(errors)}", flush=True)
     return len(batch_to_write)
 
 
-def process_oba_stop_response(
+def process_oba_stop_response_deferred(
     body_text: str,
     *,
     stop_id: str,
@@ -421,24 +443,20 @@ def process_oba_stop_response(
     live_serving: bool | None = None,
     shadow_logging: bool | None = None,
     now_fn=time.time,
-) -> tuple[str, str | None, int]:
-    """Score OBA stop response, optionally enrich JSON with live empirical ETAs, and log shadow rows.
-
-    Returns:
-        `(out_body_text, applied_model_version, logged_shadow_count)`
-        Fails open to `(body_text, None, 0)` on any error so `get_arrivals` availability is unbreakable.
-    """
+    defer_bq_flush: bool = True,
+) -> tuple[str, str | None, int, list[dict[str, Any]]]:
+    """Score OBA stop response and optionally return shadow rows for flushing outside single-flight locks."""
     global _SHADOW_LAST_FLUSH
 
     do_live = is_live_serving_enabled() if live_serving is None else bool(live_serving)
     do_shadow = is_shadow_enabled() if shadow_logging is None else bool(shadow_logging)
     if model is None and not do_live and not do_shadow:
-        return body_text, None, 0
+        return body_text, None, 0, []
 
     try:
         active_model = model or load_active_shadow_model(fs_client=fs_client, now_fn=now_fn)
         if active_model is None:
-            return body_text, None, 0
+            return body_text, None, 0, []
 
         parsed = json.loads(body_text)
         candidates = score_oba_stop_payload_shadow(
@@ -448,7 +466,7 @@ def process_oba_stop_response(
             source="live_serving" if do_live else "arrivals_proxy",
         )
         if not candidates:
-            return body_text, (active_model.model_version if do_live else None), 0
+            return body_text, (active_model.model_version if do_live else None), 0, []
 
         out_body = body_text
         applied_version: str | None = None
@@ -493,12 +511,12 @@ def process_oba_stop_response(
             applied_version = active_model.model_version
 
         accepted_count = 0
+        batch_to_flush: list[dict[str, Any]] = []
         if do_shadow or model is not None:
             now = now_fn()
             minute_bucket = int(now // 60)
             accepted: list[dict[str, Any]] = []
             should_flush = False
-            batch_to_flush: list[dict[str, Any]] = []
 
             bq_write_enabled = bq_client is not None or (
                 os.environ.get("ETA_SHADOW_BQ_WRITE", "true").lower() == "true"
@@ -527,7 +545,6 @@ def process_oba_stop_response(
                     _SHADOW_BUFFER.append(row)
 
                 if bq_write_enabled and _SHADOW_BUFFER:
-                    # Drain immediately so Cloud Run scale-to-zero never drops buffered observations.
                     should_flush = True
                     batch_to_flush = list(_SHADOW_BUFFER)
                     _SHADOW_BUFFER.clear()
@@ -542,14 +559,41 @@ def process_oba_stop_response(
                         flush=True,
                     )
 
-            if should_flush and bq_write_enabled:
-                flush_shadow_predictions(batch_to_flush, bq_client=bq_client)
             accepted_count = len(accepted)
+            if should_flush and bq_write_enabled and not defer_bq_flush:
+                flush_shadow_predictions(batch_to_flush, bq_client=bq_client)
+                batch_to_flush = []
 
-        return out_body, applied_version, accepted_count
+        return out_body, applied_version, accepted_count, batch_to_flush
     except Exception as exc:
         print(f"eta_shadow process_skip stop_id={stop_id} error={type(exc).__name__}", flush=True)
-        return body_text, None, 0
+        return body_text, None, 0, []
+
+
+def process_oba_stop_response(
+    body_text: str,
+    *,
+    stop_id: str,
+    fs_client=None,
+    bq_client=None,
+    model: eta_model.GBDTResidualModel | None = None,
+    live_serving: bool | None = None,
+    shadow_logging: bool | None = None,
+    now_fn=time.time,
+) -> tuple[str, str | None, int]:
+    """Score OBA stop response, optionally enrich JSON with live empirical ETAs, and log shadow rows."""
+    out_body, applied_version, accepted_count, _ = process_oba_stop_response_deferred(
+        body_text,
+        stop_id=stop_id,
+        fs_client=fs_client,
+        bq_client=bq_client,
+        model=model,
+        live_serving=live_serving,
+        shadow_logging=shadow_logging,
+        now_fn=now_fn,
+        defer_bq_flush=False,
+    )
+    return out_body, applied_version, accepted_count
 
 
 def observe_oba_stop_response_shadow(
@@ -805,14 +849,30 @@ def sync_and_evaluate_rider_feedback(
     fs_client = fs_client or firestore.Client(project=bq_client.project)
     dataset_ref = elt_pipeline.ensure_silver_and_gold_objects(bq_client)
 
+    cutoff_dt = (
+        datetime.now(timezone.utc) - timedelta(days=int(lookback_days))
+        if lookback_days and int(lookback_days) > 0
+        else None
+    )
     fb_col = fs_client.collection(FIRESTORE_FEEDBACK_COLLECTION)
     try:
-        docs = fb_col.where(filter=FieldFilter("category", "==", "arrival_accuracy")).stream()
+        query = fb_col.where(filter=FieldFilter("category", "==", "arrival_accuracy"))
+        if cutoff_dt is not None:
+            query = query.where(filter=FieldFilter("createdAt", ">=", cutoff_dt))
+        docs = query.stream()
     except TypeError:
-        docs = fb_col.where("category", "==", "arrival_accuracy").stream()
+        query = fb_col.where("category", "==", "arrival_accuracy")
+        if cutoff_dt is not None:
+            query = query.where("createdAt", ">=", cutoff_dt)
+        docs = query.stream()
     feedback_rows: list[dict[str, Any]] = []
     for doc in docs:
-        parsed = parse_firestore_feedback_doc(doc.id, doc.to_dict() or {})
+        raw_doc = doc.to_dict() or {}
+        if cutoff_dt is not None:
+            doc_created = eta_model._to_utc_datetime(raw_doc.get("createdAt"))
+            if doc_created is not None and doc_created < cutoff_dt:
+                continue
+        parsed = parse_firestore_feedback_doc(doc.id, raw_doc)
         if parsed is not None:
             feedback_rows.append(parsed)
 

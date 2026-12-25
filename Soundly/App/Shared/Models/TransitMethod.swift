@@ -81,8 +81,8 @@ nonisolated enum TransitMethod: String, CaseIterable, Identifiable, Codable, Has
             // 1 Line closed roughly between 1:00 AM (60m) and 4:45 AM (285m) PT
             return totalMinutes >= 60 && totalMinutes < 285
         case .line2:
-            // 2 Line closed roughly between 9:30 PM (1290m) and 5:30 AM (330m) PT
-            return totalMinutes >= 1290 || totalMinutes < 330
+            // Full Crosslake 2 Line closed roughly between 1:00 AM (60m) and 5:00 AM (300m) PT
+            return totalMinutes >= 60 && totalMinutes < 300
         case .allRail:
             // Combine both - closed when both lines are closed (1:00 AM to 4:45 AM PT)
             return totalMinutes >= 60 && totalMinutes < 285
@@ -91,10 +91,8 @@ nonisolated enum TransitMethod: String, CaseIterable, Identifiable, Codable, Has
     
     var serviceResumeTimeText: String {
         switch self {
-        case .line1, .allRail:
+        case .line1, .line2, .allRail:
             return "5:00 AM"
-        case .line2:
-            return "5:30 AM"
         }
     }
 }

@@ -164,6 +164,11 @@ struct AccountView: View {
         .navigationTitle("Account")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+        .task {
+            if authManager.currentUser?.isEmailVerified == false {
+                await authManager.reloadCurrentUser()
+            }
+        }
     }
 
     private var guestAccountContent: some View {
@@ -291,7 +296,7 @@ struct AccountView: View {
         let isAvatarBusy = isProcessingPhoto ? true : profileSync.isUpdatingAvatar
         return VStack(spacing: 18) {
             VStack(spacing: 12) {
-                PhotosPicker(selection: $selectedPhotoItem, matching: .images, photoLibrary: .shared()) {
+                PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
                     ZStack(alignment: .bottomTrailing) {
                         ProfileAvatarView(size: 88)
                             .overlay {

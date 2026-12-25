@@ -300,6 +300,20 @@ struct Provider: TimelineProvider {
 
     private static func timeline(from entry: TransitWidgetEntry, refreshInterval: TimeInterval) -> Timeline<TransitWidgetEntry> {
         let startDate = Date.now
+        if entry.arrivals.isEmpty {
+            let singleEntry = TransitWidgetEntry(
+                date: startDate,
+                fetchedAt: entry.fetchedAt,
+                state: entry.state,
+                stopName: entry.stopName,
+                arrivals: [],
+                selectedMethod: entry.selectedMethod,
+                trainStyle: entry.trainStyle,
+                message: entry.message
+            )
+            return Timeline(entries: [singleEntry], policy: .after(startDate.addingTimeInterval(refreshInterval)))
+        }
+
         let sliceDates = TabbedMeridianWidgetConfig.alignedTimelineDates(
             from: startDate,
             refreshInterval: refreshInterval
@@ -483,6 +497,17 @@ struct TransitWidgetEntryView: View {
 
     var entry: Provider.Entry
 
+    private var resolvedWidgetTapURL: URL? {
+        if entry.state == .lockedPro {
+            return ProDeepLink.paywallURL
+        }
+        if let pair = TransitStation.stationPair(id: entry.stopName),
+           let stationURL = ProDeepLink.stationURL(stationID: pair.id) {
+            return stationURL
+        }
+        return ProDeepLink.homeURL
+    }
+
     var body: some View {
         Group {
             switch entry.state {
@@ -501,7 +526,7 @@ struct TransitWidgetEntryView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .widgetURL(entry.state == .lockedPro ? ProDeepLink.paywallURL : nil)
+        .widgetURL(resolvedWidgetTapURL)
         .containerBackground(for: .widget) {
             if entry.state == .closed {
                 WidgetNightSkyBackground()
@@ -2324,7 +2349,8 @@ struct TransitLiveActivityWidget: Widget {
                 DynamicIslandExpandedRegion(.trailing) {
                     Self.countdownView(
                         arrivalDate: context.state.arrivalDate,
-                        minimumRemainingSeconds: context.state.minimumRemainingSeconds ?? 0,
+                        referenceDate: .now,
+                        minimumRemainingSeconds: context.state.effectiveMinimumRemainingSeconds(at: .now),
                         isConfirmedUpstream: context.state.isConfirmedUpstream(
                             at: .now,
                             boardingStation: context.attributes.stationName
@@ -2420,7 +2446,8 @@ struct TransitLiveActivityWidget: Widget {
             } compactTrailing: {
                 Self.countdownView(
                     arrivalDate: context.state.arrivalDate,
-                    minimumRemainingSeconds: context.state.minimumRemainingSeconds ?? 0,
+                    referenceDate: .now,
+                    minimumRemainingSeconds: context.state.effectiveMinimumRemainingSeconds(at: .now),
                     isConfirmedUpstream: context.state.isConfirmedUpstream(
                         at: .now,
                         boardingStation: context.attributes.stationName
@@ -2450,6 +2477,7 @@ struct TransitLiveActivityWidget: Widget {
     @ViewBuilder
     fileprivate static func countdownView(
         arrivalDate: Date,
+        referenceDate: Date = .now,
         minimumRemainingSeconds: Int = 0,
         isConfirmedUpstream: Bool = false,
         accent: Color,
@@ -2457,12 +2485,11 @@ struct TransitLiveActivityWidget: Widget {
         maxWidth: CGFloat
     ) -> some View {
         let floorSec = max(0, minimumRemainingSeconds)
-        let remaining = arrivalDate.timeIntervalSinceNow
+        let remaining = arrivalDate.timeIntervalSince(referenceDate)
 
-        if floorSec > 0 && remaining <= TimeInterval(floorSec + 12) {
-            // Lock visually at the hard stage floor (e.g., 1:07 before reaching Pioneer Square, or 0:45 while
-            // at Pioneer Square before crossing the departure threshold to Symphony) so SpringBoard's 1 Hz timer
-            // can never dip below the physical threshold between polls and bounce back up.
+        if floorSec > 0 && remaining > 0 && remaining <= TimeInterval(floorSec + 12) {
+            // Lock visually at the hard stage floor while foreground telemetry is fresh so SpringBoard's
+            // 1 Hz timer never dips below the physical threshold between live polls.
             Text(TransitActivityAttributes.ContentState.formattedFloorCountdown(seconds: floorSec))
                 .font(font.monospacedDigit())
                 .foregroundStyle(accent)
@@ -2478,7 +2505,7 @@ struct TransitLiveActivityWidget: Widget {
                 .frame(maxWidth: maxWidth, alignment: .trailing)
         } else {
             Text(
-                timerInterval: Date.now...arrivalDate,
+                timerInterval: referenceDate...arrivalDate,
                 countsDown: true,
                 showsHours: remaining >= 3600
             )
@@ -2656,7 +2683,8 @@ struct LockScreenActivityView: View {
                     VStack(alignment: .trailing, spacing: 2) {
                         TransitLiveActivityWidget.countdownView(
                             arrivalDate: context.state.arrivalDate,
-                            minimumRemainingSeconds: context.state.minimumRemainingSeconds ?? 0,
+                            referenceDate: timeline.date,
+                            minimumRemainingSeconds: context.state.effectiveMinimumRemainingSeconds(at: timeline.date),
                             isConfirmedUpstream: context.state.isConfirmedUpstream(
                                 at: timeline.date,
                                 boardingStation: context.attributes.stationName

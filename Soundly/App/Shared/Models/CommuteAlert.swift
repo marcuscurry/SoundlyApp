@@ -15,6 +15,10 @@ enum CommuteTimeAnchor: String, Codable, Hashable, CaseIterable {
 struct CommuteAlert: Identifiable, Codable, Hashable {
     let id: String
     var routeID: String
+    /// Pinned directional endpoints so tapping `↔` on a Saved Route card never silently flips an existing commute alert.
+    var originStationID: String?
+    var destinationStationID: String?
+    var transitMethod: TransitMethod?
     /// `Calendar` weekday numbers: 1 = Sunday ... 7 = Saturday.
     var weekdays: Set<Int>
     var minutesAfterMidnight: Int
@@ -34,6 +38,9 @@ struct CommuteAlert: Identifiable, Codable, Hashable {
     init(
         id: String = UUID().uuidString,
         routeID: String,
+        originStationID: String? = nil,
+        destinationStationID: String? = nil,
+        transitMethod: TransitMethod? = nil,
         weekdays: Set<Int> = [2, 3, 4, 5, 6],
         minutesAfterMidnight: Int = 8 * 60,
         timeAnchor: CommuteTimeAnchor = .destination,
@@ -44,6 +51,9 @@ struct CommuteAlert: Identifiable, Codable, Hashable {
     ) {
         self.id = id
         self.routeID = routeID
+        self.originStationID = originStationID
+        self.destinationStationID = destinationStationID
+        self.transitMethod = transitMethod
         self.weekdays = weekdays
         self.minutesAfterMidnight = minutesAfterMidnight
         self.timeAnchor = timeAnchor
@@ -53,8 +63,26 @@ struct CommuteAlert: Identifiable, Codable, Hashable {
         self.notifyDelays = notifyDelays
     }
 
+    /// Resolves the directional route for this alert so reversing a Saved Route card via `↔`
+    /// never flips the rider's scheduled morning or evening commute alert backward.
+    func resolvedRoute(matching savedRoute: SavedRoute) -> SavedRoute {
+        guard let originStationID, !originStationID.isEmpty,
+              let destinationStationID, !destinationStationID.isEmpty else {
+            return savedRoute
+        }
+        return SavedRoute(
+            id: savedRoute.id,
+            name: savedRoute.name,
+            symbol: savedRoute.symbol,
+            transitMethod: transitMethod ?? savedRoute.transitMethod,
+            originStationID: originStationID,
+            destinationStationID: destinationStationID
+        )
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case id, routeID, weekdays, minutesAfterMidnight, timeAnchor, reminderMinutesBefore
+        case id, routeID, originStationID, destinationStationID, transitMethod
+        case weekdays, minutesAfterMidnight, timeAnchor, reminderMinutesBefore
         case isEnabled, notifyLeaveNow, notifyDelays
     }
 
@@ -62,6 +90,9 @@ struct CommuteAlert: Identifiable, Codable, Hashable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
         routeID = try container.decode(String.self, forKey: .routeID)
+        originStationID = try container.decodeIfPresent(String.self, forKey: .originStationID)
+        destinationStationID = try container.decodeIfPresent(String.self, forKey: .destinationStationID)
+        transitMethod = try container.decodeIfPresent(TransitMethod.self, forKey: .transitMethod)
         weekdays = try container.decode(Set<Int>.self, forKey: .weekdays)
         minutesAfterMidnight = try container.decode(Int.self, forKey: .minutesAfterMidnight)
         // Alerts saved before `timeAnchor` existed stored the origin arrival time.

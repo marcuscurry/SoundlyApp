@@ -311,6 +311,61 @@ final class SubscriptionManagerStoreKitTests: XCTestCase {
         XCTAssertEqual(manager.activePlan, .lifetime)
     }
 
+    // MARK: - Offer Code Redemption
+
+    func testRequestOfferCodeRedemptionDismissesActivePaywallBeforePresentingSheet() async {
+        // Direct invocation from Settings (no paywall sheet open) presents immediately
+        manager.requestOfferCodeRedemption(sheetDismissDelayNanoseconds: 0)
+        XCTAssertTrue(manager.isPresentingOfferCodeRedemption)
+        manager.isPresentingOfferCodeRedemption = false
+
+        // Invocation while paywall sheet is presented dismisses paywall first to avoid modal collision
+        manager.presentPaywall(trigger: .settingsBanner)
+        XCTAssertEqual(manager.presentedPaywallTrigger, .settingsBanner)
+
+        manager.requestOfferCodeRedemption(sheetDismissDelayNanoseconds: 40_000_000)
+        XCTAssertNil(manager.presentedPaywallTrigger, "Paywall sheet must dismiss before system redeem sheet opens")
+        XCTAssertFalse(manager.isPresentingOfferCodeRedemption)
+
+        let presented = await waitUntil(timeout: 2) {
+            self.manager.isPresentingOfferCodeRedemption
+        }
+        XCTAssertTrue(presented)
+    }
+
+    func testOfferCodeRedemptionUnlocksProClearsForceFreeOverrideAndSurfacesStatus() async throws {
+        #if DEBUG
+        manager.debugOverride = .forceFree
+        XCTAssertFalse(manager.isPro)
+        #endif
+
+        manager.requestOfferCodeRedemption(sheetDismissDelayNanoseconds: 0)
+        manager.isPresentingOfferCodeRedemption = false
+
+        // Simulate Apple's out-of-process offer-code grant (arrives without appAccountToken, just like system sheet)
+        _ = try await session.buyProduct(identifier: SoundlyProProductID.annual.rawValue)
+
+        await manager.handleOfferCodeRedemptionCompletion(.success(()), followUpDelaysNanoseconds: [])
+
+        #if DEBUG
+        XCTAssertEqual(manager.debugOverride, .storeKit, "Real redemption must clear DBG: FREE override")
+        #endif
+        XCTAssertTrue(manager.isPro)
+        XCTAssertEqual(manager.activePlan, .annual)
+        XCTAssertEqual(manager.statusMessage, "Offer code redeemed — Welcome to Soundly Pro!")
+        XCTAssertNil(manager.errorMessage)
+        XCTAssertTrue(ProAccessRules.isProEnabled(in: defaults))
+    }
+
+    func testOfferCodeRedemptionFailureSurfacesErrorWhileIgnoringCancellation() async {
+        await manager.handleOfferCodeRedemptionCompletion(.failure(StoreKitError.userCancelled), followUpDelaysNanoseconds: [])
+        XCTAssertNil(manager.errorMessage, "User cancellation must not display an error banner")
+
+        let dummyError = NSError(domain: "TestStoreKitError", code: 42, userInfo: [NSLocalizedDescriptionKey: "Network offline"])
+        await manager.handleOfferCodeRedemptionCompletion(.failure(dummyError), followUpDelaysNanoseconds: [])
+        XCTAssertNotNil(manager.errorMessage)
+    }
+
     // MARK: - Helpers
 
     private func signIn(_ uid: String) async {

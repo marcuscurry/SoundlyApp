@@ -1,4 +1,32 @@
 {
-  "indexes": [],
-  "fieldOverrides": []
+  "indexes": [
+    {
+      "collectionGroup": "feedback",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "category",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "createdAt",
+          "order": "ASCENDING"
+        }
+      ]
+    }
+  ],
+  "fieldOverrides": [
+    {
+      "collectionGroup": "transit_cache",
+      "fieldPath": "ttl_expires_at",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "schedule_fallback",
+      "fieldPath": "ttl_expires_at",
+      "ttl": true,
+      "indexes": []
+    }
+  ]
 }

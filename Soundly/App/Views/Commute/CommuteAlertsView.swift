@@ -4,6 +4,7 @@ import SwiftUI
 /// Settings screen for managing recurring commute alerts (delay + "leave now" for a usual train).
 struct CommuteAlertsView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(SubscriptionManager.self) private var subscriptionManager
     @State private var alerts: [CommuteAlert] = []
     @State private var routes: [SavedRoute] = []
     @State private var editingAlert: CommuteAlert?
@@ -41,7 +42,12 @@ struct CommuteAlertsView: View {
 
                 Button {
                     guard let first = routes.first else { return }
-                    editingAlert = CommuteAlert(routeID: first.id)
+                    editingAlert = CommuteAlert(
+                        routeID: first.id,
+                        originStationID: first.originStationID,
+                        destinationStationID: first.destinationStationID,
+                        transitMethod: first.transitMethod
+                    )
                 } label: {
                     Label("Add Commute Alert", systemImage: "plus.circle.fill")
                 }
@@ -64,13 +70,13 @@ struct CommuteAlertsView: View {
     }
 
     private func alertRow(_ alert: CommuteAlert) -> some View {
-        let route = routes.first { $0.id == alert.routeID }
+        let route = routes.first { $0.id == alert.routeID }.map { alert.resolvedRoute(matching: $0) }
         return HStack {
             Button {
                 editingAlert = alert
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("\(alert.clockText) · \(route?.title ?? "Route removed")")
+                    Text("\(alert.clockText) · \(route?.defaultTitle ?? "Route removed")")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(route == nil ? .secondary : .primary)
                     Text(rowSubtitle(alert, route: route))
@@ -102,7 +108,8 @@ struct CommuteAlertsView: View {
 
     private func refresh() async {
         alerts = CommuteAlertService.loadAlerts()
-        routes = SavedRoute.decodeList(from: SharedStore.defaults.string(forKey: SharedStore.savedRoutesKey) ?? "[]")
+        let decoded = SavedRoute.decodeList(from: SharedStore.defaults.string(forKey: SharedStore.savedRoutesKey) ?? "[]")
+        routes = ProAccessRules.partitionedRoutes(decoded, isPro: subscriptionManager.isPro).active
         let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
         permissionDenied = status == .denied
     }
@@ -123,9 +130,17 @@ struct CommuteAlertsView: View {
 
     private func persist() {
         CommuteAlertService.saveAlerts(alerts)
+        let hasActiveEnabledAlert = alerts.contains {
+            $0.isEnabled && ($0.notifyLeaveNow || $0.notifyDelays)
+        }
         Task {
-            let granted = await CommuteAlertService.ensureNotificationPermission()
-            permissionDenied = !granted
+            if hasActiveEnabledAlert {
+                let granted = await CommuteAlertService.ensureNotificationPermission()
+                permissionDenied = !granted
+            } else {
+                let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+                permissionDenied = status == .denied
+            }
             await CommuteAlertService.rescheduleAll()
         }
     }
@@ -151,8 +166,12 @@ private struct CommuteAlertEditor: View {
         )
     }
 
-    private var selectedRoute: SavedRoute? {
+    private var selectedBaseRoute: SavedRoute? {
         routes.first { $0.id == alert.routeID }
+    }
+
+    private var selectedRoute: SavedRoute? {
+        selectedBaseRoute.map { alert.resolvedRoute(matching: $0) }
     }
 
     private func stationName(_ anchor: CommuteTimeAnchor) -> String {
@@ -176,6 +195,30 @@ private struct CommuteAlertEditor: View {
                     Picker("Route", selection: $alert.routeID) {
                         ForEach(routes) { route in
                             Text(route.title).tag(route.id)
+                        }
+                    }
+                    .onChange(of: alert.routeID) { _, newRouteID in
+                        if let picked = routes.first(where: { $0.id == newRouteID }) {
+                            alert.originStationID = picked.originStationID
+                            alert.destinationStationID = picked.destinationStationID
+                            alert.transitMethod = picked.transitMethod
+                        }
+                    }
+                    if let currentRoute = selectedRoute {
+                        HStack {
+                            Text("\(TransitActivityAttributes.compactStationTitle(currentRoute.originStationID)) → \(TransitActivityAttributes.compactStationTitle(currentRoute.destinationStationID))")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button {
+                                alert.originStationID = currentRoute.destinationStationID
+                                alert.destinationStationID = currentRoute.originStationID
+                                alert.transitMethod = currentRoute.transitMethod
+                            } label: {
+                                Label("Swap", systemImage: "arrow.left.arrow.right")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.borderless)
                         }
                     }
                     Picker("Time is when train", selection: $alert.timeAnchor) {
@@ -232,10 +275,20 @@ private struct CommuteAlertEditor: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
+                        if let currentRoute = selectedRoute,
+                           alert.originStationID == nil || alert.destinationStationID == nil {
+                            alert.originStationID = currentRoute.originStationID
+                            alert.destinationStationID = currentRoute.destinationStationID
+                            alert.transitMethod = currentRoute.transitMethod
+                        }
                         onSave(alert)
                         dismiss()
                     }
-                    .disabled(alert.weekdays.isEmpty || (alert.notifyLeaveNow && alert.reminderMinutesBefore.isEmpty))
+                    .disabled(
+                        alert.weekdays.isEmpty ||
+                        (!alert.notifyLeaveNow && !alert.notifyDelays) ||
+                        (alert.notifyLeaveNow && alert.reminderMinutesBefore.isEmpty)
+                    )
                 }
             }
         }

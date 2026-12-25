@@ -384,7 +384,11 @@ def sync_static_gtfs_once(
     last_err = None
     for candidate in candidate_urls:
         try:
-            resp = requests.get(candidate, timeout=GTFS_TIMEOUT_SECONDS)
+            resp = requests.get(
+                candidate,
+                headers={"User-Agent": collector.SOUNDLY_USER_AGENT},
+                timeout=GTFS_TIMEOUT_SECONDS,
+            )
             resp.raise_for_status()
             zip_bytes = resp.content
             url = candidate

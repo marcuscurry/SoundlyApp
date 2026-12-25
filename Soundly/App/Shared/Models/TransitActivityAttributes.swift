@@ -68,6 +68,19 @@ nonisolated struct TransitActivityAttributes: ActivityAttributes {
             return !Self.approachText(realtimeApproachText, targets: boardingStation)
         }
 
+        /// Enforces the corridor stage floor only while foreground telemetry is actively refreshing (`<= 25s`)
+        /// and the arrival is still in the future, preventing Lock Screen countdowns from freezing at `1:07`
+        /// after iOS suspends foreground polling when the phone is locked.
+        func effectiveMinimumRemainingSeconds(at date: Date) -> Int {
+            guard let floorSec = minimumRemainingSeconds,
+                  floorSec > 0,
+                  arrivalDate.timeIntervalSince(date) > 0,
+                  abs(date.timeIntervalSince(realtimeUpdatedAt)) <= 25 else {
+                return 0
+            }
+            return floorSec
+        }
+
         /// Resolves the live train position label (e.g. "In transit to Pioneer Square", "Boarding at Pioneer Square")
         /// using fresh OneBusAway GPS telemetry first so it matches Home 1:1, seamlessly falling back to
         /// upstream milestone estimates only when live telemetry is unavailable or stale (> 75s).

@@ -137,18 +137,8 @@ struct TransitAPI {
                         NSLog("Raw JSON response: %@", jsonString)
                     }
                     #endif
-                    
-                    // Layer 2: Parsing Protection
-                    // If the payload contains HTML tags or error messages instead of standard JSON,
-                    // return empty arrivals/alerts instead of failing the whole app UI.
-                    if let rawString = String(data: data, encoding: .utf8),
-                       (rawString.contains("html") || rawString.contains("error") || rawString.contains("code")) {
-                        #if DEBUG
-                        NSLog("ℹ️ Decoded error payload/HTML as empty arrivals for stop %@", stopID)
-                        #endif
-                        return ([], [])
-                    }
-                    
+                    // Throw `.invalidResponse` on captive-portal HTML or malformed JSON so callers keep
+                    // cached arrivals and display an offline/connection banner instead of a false empty feed.
                     throw TransitAPIError.invalidResponse
                 }
             } catch {

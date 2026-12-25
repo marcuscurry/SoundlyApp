@@ -1,3 +1,4 @@
+import StoreKit
 import SwiftUI
 
 struct RootAuthGateView: View {
@@ -53,7 +54,10 @@ struct RootAuthGateView: View {
         .onChange(of: subscriptionManager.isPro) { wasPro, isNowPro in
             guard authManager.hasActiveSession else { return }
             if isNowPro && !tipStore.hasSeenProWelcomeSheet {
-                if subscriptionManager.presentedPaywallTrigger != nil {
+                let isModalSheetBusy =
+                    subscriptionManager.presentedPaywallTrigger != nil ||
+                    subscriptionManager.isPresentingOfferCodeRedemption
+                if isModalSheetBusy {
                     deferredProWelcomeAfterPaywall = true
                     tipStore.handleProStatusEvaluation(
                         wasPro: wasPro,
@@ -70,11 +74,31 @@ struct RootAuthGateView: View {
             }
         }
         .onChange(of: subscriptionManager.presentedPaywallTrigger) { _, newTrigger in
-            if newTrigger == nil && deferredProWelcomeAfterPaywall && subscriptionManager.isPro {
+            if newTrigger == nil &&
+                !subscriptionManager.isPresentingOfferCodeRedemption &&
+                deferredProWelcomeAfterPaywall &&
+                subscriptionManager.isPro {
                 deferredProWelcomeAfterPaywall = false
                 Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 280_000_000)
-                    guard subscriptionManager.isPro, subscriptionManager.presentedPaywallTrigger == nil else { return }
+                    guard subscriptionManager.isPro,
+                          subscriptionManager.presentedPaywallTrigger == nil,
+                          !subscriptionManager.isPresentingOfferCodeRedemption else { return }
+                    tipStore.presentProWelcomeSheet(markSeen: true)
+                }
+            }
+        }
+        .onChange(of: subscriptionManager.isPresentingOfferCodeRedemption) { _, isPresenting in
+            if !isPresenting &&
+                subscriptionManager.presentedPaywallTrigger == nil &&
+                deferredProWelcomeAfterPaywall &&
+                subscriptionManager.isPro {
+                deferredProWelcomeAfterPaywall = false
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 280_000_000)
+                    guard subscriptionManager.isPro,
+                          subscriptionManager.presentedPaywallTrigger == nil,
+                          !subscriptionManager.isPresentingOfferCodeRedemption else { return }
                     tipStore.presentProWelcomeSheet(markSeen: true)
                 }
             }
@@ -84,6 +108,19 @@ struct RootAuthGateView: View {
             if oldScopeUID != nil && oldScopeUID != newScopeUID && !isUpgradingGuestToAccount {
                 TripWatchStore.shared.cancelActiveWatch(clearPendingFeedback: true)
                 FeedbackService.shared.dismissCaptureBanner()
+                FeedbackService.shared.presentedDraft = nil
+            }
+            if newScopeUID != nil && newScopeUID != SharedStore.guestSessionUID {
+                FeedbackService.shared.restoreDeferredDraftAfterSignInIfPresent()
+            }
+            if oldScopeUID != newScopeUID {
+                Task {
+                    if newScopeUID == nil {
+                        await CommuteAlertService.cancelAllScheduledNotificationsAndTasks()
+                    } else {
+                        await CommuteAlertService.rescheduleAll()
+                    }
+                }
             }
             deferredProWelcomeAfterPaywall = false
             tipStore.syncActiveUser(uid: newScopeUID)
@@ -102,6 +139,7 @@ struct RootAuthGateView: View {
                 if scopeUID == nil {
                     TripWatchStore.shared.cancelActiveWatch(clearPendingFeedback: true)
                     FeedbackService.shared.dismissCaptureBanner()
+                    await CommuteAlertService.cancelAllScheduledNotificationsAndTasks()
                 }
                 profileSync.stopSync()
             }
@@ -118,6 +156,11 @@ struct RootAuthGateView: View {
             .transition(.opacity)
             .sheet(item: $bindableSub.presentedPaywallTrigger) { trigger in
                 SoundlyProPaywallView(trigger: trigger)
+            }
+            .offerCodeRedemption(isPresented: $bindableSub.isPresentingOfferCodeRedemption) { result in
+                Task { @MainActor in
+                    await subscriptionManager.handleOfferCodeRedemptionCompletion(result)
+                }
             }
             .sheet(isPresented: $bindableTips.isPresentingProWelcomeSheet) {
                 SoundlyProWelcomePassSheet(
