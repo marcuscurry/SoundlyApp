@@ -627,9 +627,9 @@ details.faq-item p {
 .has-tracks-backdrop .policy-card,
 .has-tracks-backdrop .card,
 .has-tracks-backdrop details.faq-item {
-  background-color: color-mix(in srgb, var(--bg-surface) 82%, transparent);
-  -webkit-backdrop-filter: blur(20px) saturate(1.25);
-  backdrop-filter: blur(20px) saturate(1.25);
+  background-color: color-mix(in srgb, var(--bg-surface) 91%, transparent);
+  -webkit-backdrop-filter: blur(22px) saturate(1.25);
+  backdrop-filter: blur(22px) saturate(1.25);
 }
 
 .subbar-row {
@@ -672,6 +672,292 @@ details.faq-item p {
   display: none;
 }
 
+/* Hero Meta & Top Instagram Tag */
+.hero-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  flex: 1;
+}
+
+.social-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.3rem 0.75rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.social-pill:hover {
+  color: var(--brand-teal);
+  border-color: var(--brand-teal);
+}
+
+/* Real App & Widget Preview Showcase */
+.preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(17.5rem, 1fr));
+  gap: 1.25rem;
+  margin-bottom: 2.25rem;
+}
+
+.preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  margin: 0;
+  padding: 1.25rem;
+  border-radius: 1.25rem;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-surface);
+  box-shadow: var(--shadow-card);
+}
+
+.has-tracks-backdrop .preview-card {
+  background-color: color-mix(in srgb, var(--bg-surface) 91%, transparent);
+  -webkit-backdrop-filter: blur(22px) saturate(1.25);
+  backdrop-filter: blur(22px) saturate(1.25);
+}
+
+.preview-media {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  border-radius: 1rem;
+  background: linear-gradient(155deg, #0e8a94, #053f48);
+  min-block-size: 13.5rem;
+}
+
+.preview-media img {
+  display: block;
+  width: 100%;
+  max-width: 24rem;
+  height: auto;
+  border-radius: 1.15rem;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.28);
+}
+
+.preview-media--app img {
+  max-width: 18.5rem;
+}
+
+.preview-caption h3 {
+  margin: 0 0 0.25rem;
+  font-size: 1.05rem;
+}
+
+.preview-caption p {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+}
+
+/* Soft Margin Peek Backdrop + Split Hero (V6 + Option 3) */
+.container--wide {
+  width: min(100% - 2rem, 64rem);
+}
+
+.brand-icon-img {
+  display: block;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 22.5%;
+  box-shadow: 0 2px 8px rgba(10, 124, 134, 0.24);
+  flex-shrink: 0;
+}
+
+.tracks-backdrop--margin {
+  opacity: 0.35;
+  -webkit-mask-image: radial-gradient(ellipse 52% 65% at 50% 45%, transparent 45%, #000 100%);
+  mask-image: radial-gradient(ellipse 52% 65% at 50% 45%, transparent 45%, #000 100%);
+}
+
+.has-margin-backdrop .card,
+.has-margin-backdrop .policy-card,
+.has-margin-backdrop details.faq-item {
+  background-color: var(--bg-surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* Privacy Policy & Rozar Homepage Alignment */
+.policy-wrap {
+  padding-block: 2rem 3.25rem;
+}
+
+.policy-header {
+  margin-bottom: 1.5rem;
+}
+
+.policy-header .badge-row {
+  margin-bottom: 0.75rem;
+}
+
+.policy-header .lead {
+  margin-bottom: 0;
+  font-size: 0.95rem;
+}
+
+.studio-hero {
+  padding-block: 3rem 1.75rem;
+  max-width: 44rem;
+}
+
+.studio-hero h1 {
+  font-size: clamp(2rem, 4.4vw, 3rem);
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+}
+
+.rozar-showcase {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.95fr);
+  gap: 2rem;
+  align-items: center;
+  padding: 1.75rem;
+  border-radius: 1.5rem;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-surface);
+  box-shadow: var(--shadow-card);
+  margin-bottom: 2.5rem;
+}
+
+@media (max-width: 52rem) {
+  .rozar-showcase {
+    grid-template-columns: 1fr;
+    padding: 1.35rem;
+  }
+}
+
+.hero-app-icon-img {
+  display: block;
+  width: 4.25rem;
+  height: 4.25rem;
+  border-radius: 22.5%;
+  box-shadow: 0 6px 18px rgba(10, 124, 134, 0.26);
+  flex-shrink: 0;
+}
+
+.rozar-showcase-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1.15rem;
+  border-radius: 1.35rem;
+  background: linear-gradient(155deg, #0e8a94, #053f48);
+  text-decoration: none;
+  box-shadow: 0 18px 38px rgba(5, 63, 72, 0.22);
+  transition: transform 0.15s ease;
+}
+
+.rozar-showcase-stage:hover {
+  transform: translateY(-2px);
+}
+
+.rozar-showcase-stage img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 0.95rem;
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.28);
+}
+
+.contact-section {
+  margin-bottom: 3rem;
+}
+
+.split-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.02fr);
+  gap: 2.5rem;
+  align-items: center;
+  padding-block: 3rem 2.5rem;
+}
+
+@media (max-width: 52rem) {
+  .split-hero {
+    grid-template-columns: 1fr;
+    gap: 2rem;
+    padding-block: 2rem;
+  }
+}
+
+.split-hero-copy .badge-row {
+  margin-bottom: 1rem;
+}
+
+.split-hero-copy h1 {
+  font-size: clamp(2.1rem, 4.4vw, 3.1rem);
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+  margin: 0 0 0.85rem;
+}
+
+.split-hero-copy .lead {
+  font-size: 1.08rem;
+  margin: 0 0 1.5rem;
+  max-width: 31rem;
+}
+
+.stage {
+  background: linear-gradient(155deg, #0e8a94, #053f48);
+  border-radius: 1.75rem;
+  padding: 1.4rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  box-shadow: 0 24px 50px rgba(5, 63, 72, 0.26);
+}
+
+.stage img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 1.1rem;
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.3);
+}
+
+.stage-cap {
+  color: rgba(247, 242, 234, 0.84);
+  font-size: 0.8rem;
+  text-align: center;
+  margin: 0;
+}
+
+.highlights-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+  list-style: none;
+  margin: 0 0 2.75rem;
+  padding: 0;
+}
+
+@media (max-width: 46rem) {
+  .highlights-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.faq-compact {
+  max-width: 44rem;
+  margin: 0 auto 3.25rem;
+}
+
+.faq-compact .section-heading {
+  text-align: center;
+}
+
 @media (forced-colors: active) {
   .tracks-backdrop,
   .motion-toggle {
@@ -683,6 +969,7 @@ details.faq-item p {
   .has-tracks-backdrop .hero-card,
   .has-tracks-backdrop .policy-card,
   .has-tracks-backdrop .card,
+  .has-tracks-backdrop .preview-card,
   .has-tracks-backdrop details.faq-item {
     background-color: Canvas;
     -webkit-backdrop-filter: none;

@@ -115,6 +115,15 @@ final class SubscriptionManager {
 
     nonisolated deinit {}
 
+    var isPublicBetaProGrantActive: Bool {
+        #if DEBUG
+        if debugOverride == .forceFree {
+            return false
+        }
+        #endif
+        return ProAccessRules.isPublicBetaProActive && !storeKitPlan.isPro
+    }
+
     var isPro: Bool {
         #if DEBUG
         switch debugOverride {
@@ -126,6 +135,9 @@ final class SubscriptionManager {
             break
         }
         #endif
+        if ProAccessRules.isPublicBetaProActive {
+            return true
+        }
         return storeKitPlan.isPro
     }
 
@@ -140,7 +152,27 @@ final class SubscriptionManager {
             break
         }
         #endif
-        return storeKitPlan
+        if storeKitPlan.isPro {
+            return storeKitPlan
+        }
+        if ProAccessRules.isPublicBetaProActive {
+            return .annual
+        }
+        return .free
+    }
+
+    var activePlanDisplayName: String {
+        if isPublicBetaProGrantActive {
+            return "Soundly Pro · Public Beta"
+        }
+        return activePlan.displayName
+    }
+
+    var activePlanShortBadgeTitle: String {
+        if isPublicBetaProGrantActive {
+            return "PRO · PUBLIC BETA"
+        }
+        return activePlan.shortBadgeTitle
     }
 
     func product(for id: SoundlyProProductID) -> Product? {

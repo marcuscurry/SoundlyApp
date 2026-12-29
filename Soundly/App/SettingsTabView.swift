@@ -344,7 +344,7 @@ struct SettingsTabView: View {
 
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
-                                Text(subscriptionManager.isPro ? subscriptionManager.activePlan.displayName : "Soundly Pro")
+                                Text(subscriptionManager.isPro ? subscriptionManager.activePlanDisplayName : "Soundly Pro")
                                     .font(.subheadline.weight(.bold))
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
@@ -355,9 +355,11 @@ struct SettingsTabView: View {
                             }
 
                             Text(
-                                subscriptionManager.isPro
-                                    ? "Widgets, Turbo Refresh & up to 10 routes active"
-                                    : "Widgets, more routes & 5s Turbo Refresh"
+                                subscriptionManager.isPublicBetaProGrantActive
+                                    ? "All Pro features unlocked free during beta"
+                                    : subscriptionManager.isPro
+                                        ? "Widgets, Turbo Refresh & up to 10 routes active"
+                                        : "Widgets, more routes & 5s Turbo Refresh"
                             )
                             .font(.caption2)
                             .foregroundStyle(.secondary)
@@ -366,7 +368,11 @@ struct SettingsTabView: View {
 
                         Spacer(minLength: 6)
 
-                        Text(subscriptionManager.isPro ? "Manage" : "Upgrade")
+                        Text(
+                            subscriptionManager.isPublicBetaProGrantActive
+                                ? "Beta"
+                                : subscriptionManager.isPro ? "Manage" : "Upgrade"
+                        )
                             .font(.caption.weight(.bold))
                             .foregroundStyle(subscriptionManager.isPro ? Color.accentColor : Color.white)
                             .padding(.horizontal, 12)

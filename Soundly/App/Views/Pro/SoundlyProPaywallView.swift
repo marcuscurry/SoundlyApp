@@ -115,31 +115,23 @@ struct SoundlyProPaywallView: View {
                         billingWarningCard
                     }
 
-                    if let statusMessage = subscriptionManager.statusMessage {
-                        feedbackBanner(
-                            message: statusMessage,
-                            systemImage: "checkmark.circle.fill",
-                            tint: .green
-                        )
-                    } else if let errorMessage = subscriptionManager.errorMessage {
-                        feedbackBanner(
-                            message: errorMessage,
-                            systemImage: "exclamationmark.triangle.fill",
-                            tint: .orange
-                        )
-                    }
-
                     featureListCard
 
-                    if subscriptionManager.storeKitPlan == .lifetime {
+                    if subscriptionManager.isPublicBetaProGrantActive {
+                        publicBetaUnlockedCard
+                    } else if subscriptionManager.storeKitPlan == .lifetime {
                         lifetimeOwnedCard
+                        inlineFeedbackBannerIfPresent
                     } else {
                         planSelectorSection
+                        inlineFeedbackBannerIfPresent
                         primaryPurchaseSection
                     }
 
-                    secondaryActionsSection
-                    legalDisclosureFooter
+                    if !subscriptionManager.isPublicBetaProGrantActive {
+                        secondaryActionsSection
+                        legalDisclosureFooter
+                    }
                 }
                 .padding()
             }
@@ -190,7 +182,7 @@ struct SoundlyProPaywallView: View {
                         .foregroundStyle(.tint)
                 }
 
-                ProFeatureBadge(title: subscriptionManager.isPro ? subscriptionManager.activePlan.shortBadgeTitle : "SOUNDLY PRO")
+                ProFeatureBadge(title: subscriptionManager.isPro ? subscriptionManager.activePlanShortBadgeTitle : "SOUNDLY PRO")
 
                 Spacer()
             }
@@ -450,6 +442,43 @@ struct SoundlyProPaywallView: View {
                     .multilineTextAlignment(.center)
             }
         }
+    }
+
+    @ViewBuilder
+    private var inlineFeedbackBannerIfPresent: some View {
+        if let statusMessage = subscriptionManager.statusMessage {
+            feedbackBanner(
+                message: statusMessage,
+                systemImage: "checkmark.circle.fill",
+                tint: .green
+            )
+        } else if let errorMessage = subscriptionManager.errorMessage {
+            feedbackBanner(
+                message: errorMessage,
+                systemImage: "exclamationmark.triangle.fill",
+                tint: .orange
+            )
+        }
+    }
+
+    private var publicBetaUnlockedCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.seal.fill")
+                    .font(.title3)
+                    .foregroundStyle(.green)
+                Text("Soundly Pro Unlocked for Public Beta")
+                    .font(.headline)
+            }
+
+            Text("Thanks for testing Soundly! Every Pro feature—including Home Screen Meridian widgets, up to 10 custom-emoji saved routes, 5s Turbo Refresh, custom themes, and full Ride Stats—is unlocked free for all beta testers. No purchase or Apple ID sign-in is required.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
     private var lifetimeOwnedCard: some View {

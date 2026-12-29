@@ -793,6 +793,12 @@ final class SoundlyTests: XCTestCase {
         defaults.set(false, forKey: SharedStore.isProUnlockedKey)
         defaults.set(DebugProOverride.forcePro.rawValue, forKey: SharedStore.debugProOverrideKey)
         XCTAssertTrue(ProAccessRules.isProEnabled(in: defaults))
+
+        // Public beta unlock helper activates only when the build flag is on and not under XCTest
+        XCTAssertTrue(ProAccessRules.isPublicBetaProActive(flagEnabled: true, isRunningTests: false))
+        XCTAssertFalse(ProAccessRules.isPublicBetaProActive(flagEnabled: true, isRunningTests: true))
+        XCTAssertFalse(ProAccessRules.isPublicBetaProActive(flagEnabled: false, isRunningTests: false))
+        XCTAssertFalse(ProAccessRules.isPublicBetaProActive)
     }
 
     func testProAppAccountTokenIsDeterministicUUIDAndDeepLinkMatches() throws {

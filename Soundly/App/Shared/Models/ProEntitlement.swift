@@ -274,6 +274,25 @@ enum TrialDurationUnit: String, Sendable {
 }
 
 enum ProAccessRules {
+    /// Set to `true` for public TestFlight beta builds to unlock all Soundly Pro features
+    /// for every beta tester without requiring StoreKit Sandbox sign-in.
+    /// IMPORTANT: Flip back to `false` before archiving the App Store Release build so
+    /// App Store Review and production users see the StoreKit paywall normally.
+    nonisolated static let isPublicBetaProUnlocked = true
+
+    /// Effective public-beta Pro unlock state. Automatically disabled while running XCTest
+    /// so unit and StoreKit tests continue verifying Free vs. Pro gating deterministically.
+    nonisolated static var isPublicBetaProActive: Bool {
+        isPublicBetaProActive(isRunningTests: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil)
+    }
+
+    nonisolated static func isPublicBetaProActive(
+        flagEnabled: Bool = isPublicBetaProUnlocked,
+        isRunningTests: Bool
+    ) -> Bool {
+        flagEnabled && !isRunningTests
+    }
+
     nonisolated static let freeSavedRouteLimit = 2
     nonisolated static let proSavedRouteLimit = 10
     nonisolated static let freeAllowedRefreshIntervals: Set<Int> = [0, 30, 60]
@@ -356,6 +375,9 @@ enum ProAccessRules {
             }
         }
         #endif
+        if isPublicBetaProActive {
+            return true
+        }
         return defaults.bool(forKey: SharedStore.isProUnlockedKey)
     }
 

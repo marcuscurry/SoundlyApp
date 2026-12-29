@@ -539,8 +539,9 @@
   let rafId = 0;
 
   function rebuildGeometry() {
-    const nextW = window.innerWidth;
-    const nextH = window.innerHeight;
+    const rect = canvas.getBoundingClientRect();
+    const nextW = rect.width > 1 ? rect.width : window.innerWidth;
+    const nextH = rect.height > 1 ? rect.height : window.innerHeight;
     const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
     if (
       Math.abs(nextW - cssWidth) < 0.5 &&
