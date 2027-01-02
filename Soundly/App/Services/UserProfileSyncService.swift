@@ -939,14 +939,19 @@ final class UserProfileSyncService {
         let db = Firestore.firestore()
         let userDocRef = db.collection("users").document(uid)
         let avatarRef = userDocRef.collection("media").document("avatar")
+        let messagesSnapshot = try? await userDocRef.collection("messages").limit(to: 50).getDocuments()
 
         let avatarSnap = try await avatarRef.getDocument()
         let userSnap = try await userDocRef.getDocument()
-        guard avatarSnap.exists || userSnap.exists else { return }
+        let messageDocs = messagesSnapshot?.documents ?? []
+        guard avatarSnap.exists || userSnap.exists || !messageDocs.isEmpty else { return }
 
         let batch = db.batch()
         if avatarSnap.exists {
             batch.deleteDocument(avatarRef)
+        }
+        for messageDoc in messageDocs {
+            batch.deleteDocument(messageDoc.reference)
         }
         if userSnap.exists {
             batch.deleteDocument(userDocRef)

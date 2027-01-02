@@ -256,8 +256,19 @@ struct ContentView: View {
                 savedRouteEstimates: savedRouteEstimates,
                 savedRouteErrors: savedRouteErrors,
                 isLoadingSavedRouteEstimates: isLoadingSavedRouteEstimates,
+                userLocation: locationStore.location,
+                isLocationAuthorized: locationStore.isAuthorized,
+                onRequestLocation: {
+                    if locationStore.isAuthorized {
+                        locationStore.requestLocation()
+                    } else {
+                        locationStore.requestAuthorizationIfNeeded()
+                    }
+                },
                 onSave: saveRoute,
                 onDeleteRoute: deleteSavedRoute(id:),
+                onTogglePinRoute: togglePinSavedRoute(id:),
+                onCommitRouteOrder: commitSavedRouteOrder(_:),
                 onRefresh: {
                     await loadSavedRouteEstimates(showLoading: true)
                 }
@@ -1138,7 +1149,7 @@ struct ContentView: View {
 
     /// Decodes saved-route JSON from AppStorage into editable route models.
     private func loadSavedRoutesFromStorage() {
-        savedRoutes = SavedRoute.decodeList(from: savedRoutesRawValue)
+        savedRoutes = SavedRoute.normalizedPinOrder(SavedRoute.decodeList(from: savedRoutesRawValue))
     }
 
     /// Encodes the current saved routes back into AppStorage and the signed-in user's local scope.
@@ -1210,6 +1221,27 @@ struct ContentView: View {
             estimates: savedRouteEstimates,
             isPro: subscriptionManager.isPro
         )
+    }
+
+    /// Toggles pin state for a route, keeping pinned routes grouped at the top across List and Map views.
+    private func togglePinSavedRoute(id: String) {
+        HapticFeedback.playImpact(style: .medium)
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+            savedRoutes = SavedRoute.togglingPin(routeID: id, in: savedRoutes)
+        }
+        persistSavedRoutes()
+    }
+
+    /// Atomically commits a finalized drag-reorder sequence without triggering a second layout animation.
+    private func commitSavedRouteOrder(_ orderedActiveIDs: [String]) {
+        let reordered = SavedRoute.applyingActiveOrder(orderedActiveIDs, to: savedRoutes)
+        guard reordered != savedRoutes else { return }
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            savedRoutes = reordered
+        }
+        persistSavedRoutes()
     }
 }
 

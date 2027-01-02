@@ -32,6 +32,9 @@ final class FeedbackService {
     /// Active modal composer draft presented from `ContentView`.
     var presentedDraft: FeedbackDraftContext?
 
+    /// Active unread developer reply half-sheet presented at root level once launch finishes.
+    var activeDeveloperReply: DeveloperReplyMessage?
+
     /// Non-intrusive floating prompt shown when the user shakes the phone or takes a screenshot.
     private(set) var activeCaptureBannerEntryPoint: FeedbackEntryPoint?
 
@@ -51,6 +54,9 @@ final class FeedbackService {
     @ObservationIgnored private var toastAutoDismissTask: Task<Void, Never>?
     @ObservationIgnored private var lastCapturePromptShownAt: Date = .distantPast
     @ObservationIgnored private var notificationObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var developerReplyListener: ListenerRegistration?
+    @ObservationIgnored private var listeningDeveloperReplyUID: String?
+    @ObservationIgnored private var queuedDeveloperReplies: [DeveloperReplyMessage] = []
 
     init(
         defaults: UserDefaults = SharedStore.defaults,
@@ -272,6 +278,125 @@ final class FeedbackService {
         logCrashlyticsBreadcrumb(
             "Feedback submitted [\(category.rawValue)] via \(entryPoint.rawValue) (\(topic))"
         )
+    }
+
+    // MARK: - Developer In-App Replies (`users/{uid}/messages`)
+
+    private static func readReplyIDsStorageKey(forUID uid: String) -> String {
+        "soundly_read_developer_replies_v1_\(uid)"
+    }
+
+    func locallyReadDeveloperReplyIDs(forUID uid: String) -> Set<String> {
+        let array = defaults.stringArray(forKey: Self.readReplyIDsStorageKey(forUID: uid)) ?? []
+        return Set(array)
+    }
+
+    private func markDeveloperReplyLocallyRead(id: String, forUID uid: String) {
+        var ids = locallyReadDeveloperReplyIDs(forUID: uid)
+        ids.insert(id)
+        defaults.set(Array(ids).sorted(), forKey: Self.readReplyIDsStorageKey(forUID: uid))
+    }
+
+    func startListeningForDeveloperReplies(uid: String) {
+        let trimmed = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != SharedStore.guestSessionUID else {
+            stopListeningForDeveloperReplies()
+            return
+        }
+        guard listeningDeveloperReplyUID != trimmed || developerReplyListener == nil else {
+            return
+        }
+
+        stopListeningForDeveloperReplies()
+        listeningDeveloperReplyUID = trimmed
+
+        guard FirebaseApp.app() != nil else { return }
+
+        let db = Firestore.firestore()
+        developerReplyListener = db.collection("users")
+            .document(trimmed)
+            .collection("messages")
+            .order(by: "createdAt", descending: true)
+            .limit(to: 10)
+            .addSnapshotListener { [weak self] snapshot, error in
+                guard let self, error == nil, let documents = snapshot?.documents else { return }
+                let parsed = documents.compactMap { doc in
+                    DeveloperReplyMessage.from(id: doc.documentID, firestoreData: doc.data())
+                }
+                Task { @MainActor [weak self] in
+                    self?.applyIncomingDeveloperReplies(parsed, forUID: trimmed)
+                }
+            }
+    }
+
+    func stopListeningForDeveloperReplies() {
+        developerReplyListener?.remove()
+        developerReplyListener = nil
+        listeningDeveloperReplyUID = nil
+        queuedDeveloperReplies = []
+        activeDeveloperReply = nil
+    }
+
+    /// Evaluates incoming Firestore replies against local read state and `minBuildNumber`,
+    /// surfacing the newest eligible unread reply in the bottom half-sheet.
+    func applyIncomingDeveloperReplies(
+        _ messages: [DeveloperReplyMessage],
+        forUID uid: String,
+        currentBuildNumber: Int = DeveloperReplyMessage.currentAppBuildNumber
+    ) {
+        let readIDs = locallyReadDeveloperReplyIDs(forUID: uid)
+        let eligible = messages
+            .filter { $0.isEligibleToDisplay(currentBuildNumber: currentBuildNumber, locallyReadIDs: readIDs) }
+            .sorted { $0.createdAt > $1.createdAt }
+
+        queuedDeveloperReplies = eligible
+
+        if let current = activeDeveloperReply {
+            if !eligible.contains(where: { $0.id == current.id }) {
+                activeDeveloperReply = eligible.first
+            }
+        } else {
+            activeDeveloperReply = eligible.first
+        }
+    }
+
+    /// Marks the active developer reply as read locally and in Cloud Firestore (`readAt`),
+    /// optionally opening the Feedback composer sheet for a follow-up note.
+    func dismissDeveloperReply(
+        _ message: DeveloperReplyMessage,
+        forUID uid: String? = nil,
+        openFollowUp: Bool = false
+    ) {
+        let resolvedUID = uid ?? listeningDeveloperReplyUID
+        if let resolvedUID, !resolvedUID.isEmpty {
+            markDeveloperReplyLocallyRead(id: message.id, forUID: resolvedUID)
+            if FirebaseApp.app() != nil {
+                let db = Firestore.firestore()
+                let ref = db.collection("users")
+                    .document(resolvedUID)
+                    .collection("messages")
+                    .document(message.id)
+                Task {
+                    try? await ref.updateData(["readAt": FieldValue.serverTimestamp()])
+                }
+            }
+        }
+
+        queuedDeveloperReplies.removeAll { $0.id == message.id }
+        if activeDeveloperReply?.id == message.id {
+            activeDeveloperReply = openFollowUp ? nil : queuedDeveloperReplies.first
+        }
+
+        if openFollowUp {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(360))
+                self?.presentFeedbackSheet(
+                    category: .bug,
+                    topic: "Follow-Up",
+                    entryPoint: .settingsCard
+                )
+            }
+        }
     }
 
     // MARK: - Private Helpers

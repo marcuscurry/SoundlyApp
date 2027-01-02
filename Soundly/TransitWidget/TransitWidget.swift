@@ -494,8 +494,13 @@ enum WidgetProximityTier: Equatable {
 struct TransitWidgetEntryView: View {
     @Environment(\.widgetFamily) private var widgetFamily
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.widgetRenderingMode) private var widgetRenderingMode
 
     var entry: Provider.Entry
+
+    private var isAccented: Bool {
+        widgetRenderingMode == .accented
+    }
 
     private var resolvedWidgetTapURL: URL? {
         if entry.state == .lockedPro {
@@ -555,7 +560,8 @@ struct TransitWidgetEntryView: View {
                 entryDate: entry.date,
                 isSmall: true,
                 styleMode: .live,
-                fetchedAt: entry.fetchedAt
+                fetchedAt: entry.fetchedAt,
+                differentiateLinesInAccented: showsBothLinesInLegend
             )
             .frame(width: 36)
             .padding(.leading, 7)
@@ -577,25 +583,27 @@ struct TransitWidgetEntryView: View {
                         .minimumScaleFactor(0.75)
                 }
 
-                Spacer(minLength: 3)
+                Spacer(minLength: 2)
 
                 SmallMeridianDirectionRow(
                     directionLabel: "↑ \(smallPrimaryHeadsignLabel)",
                     arrivals: primaryDirectionArrivals,
                     entryDate: entry.date,
-                    fetchedAt: entry.fetchedAt
+                    fetchedAt: entry.fetchedAt,
+                    showLineUnderTags: showsBothLinesInLegend
                 )
 
                 Rectangle()
                     .fill(Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.09))
                     .frame(height: 1)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, isAccented && showsBothLinesInLegend ? 2.5 : 4)
 
                 SmallMeridianDirectionRow(
                     directionLabel: "↓ \(smallSecondaryHeadsignLabel)",
                     arrivals: secondaryDirectionArrivals,
                     entryDate: entry.date,
-                    fetchedAt: entry.fetchedAt
+                    fetchedAt: entry.fetchedAt,
+                    showLineUnderTags: showsBothLinesInLegend
                 )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -641,7 +649,8 @@ struct TransitWidgetEntryView: View {
                     fallbackDestination: "Toward Lynnwood · next hr",
                     entryDate: entry.date,
                     alignment: .leading,
-                    fetchedAt: entry.fetchedAt
+                    fetchedAt: entry.fetchedAt,
+                    showLineUnderTags: showsBothLinesInLegend
                 )
 
                 StationAccurateMeridianView(
@@ -652,7 +661,8 @@ struct TransitWidgetEntryView: View {
                     entryDate: entry.date,
                     isSmall: false,
                     styleMode: .live,
-                    fetchedAt: entry.fetchedAt
+                    fetchedAt: entry.fetchedAt,
+                    differentiateLinesInAccented: showsBothLinesInLegend
                 )
                 .frame(width: 42, height: 96)
 
@@ -662,7 +672,8 @@ struct TransitWidgetEntryView: View {
                     fallbackDestination: "\(entry.selectedMethod.secondaryDirectionTitle) · next hr",
                     entryDate: entry.date,
                     alignment: .trailing,
-                    fetchedAt: entry.fetchedAt
+                    fetchedAt: entry.fetchedAt,
+                    showLineUnderTags: showsBothLinesInLegend
                 )
             }
 
@@ -1051,6 +1062,7 @@ private struct SmallMeridianDirectionRow: View {
     let arrivals: [Arrival]
     let entryDate: Date
     var fetchedAt: Date? = nil
+    var showLineUnderTags: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -1070,7 +1082,8 @@ private struct SmallMeridianDirectionRow: View {
                     arrivals: arrivals,
                     entryDate: entryDate,
                     isSmall: true,
-                    fetchedAt: fetchedAt
+                    fetchedAt: fetchedAt,
+                    showLineUnderTags: showLineUnderTags
                 )
             }
         }
@@ -1086,6 +1099,7 @@ struct MediumMeridianDirectionDeck: View {
     let alignment: HorizontalAlignment
     var isCompactMedium: Bool = false
     var fetchedAt: Date? = nil
+    var showLineUnderTags: Bool = false
 
     private var leadTier: WidgetProximityTier? {
         guard let first = arrivals.first else { return nil }
@@ -1117,7 +1131,8 @@ struct MediumMeridianDirectionDeck: View {
                     entryDate: entryDate,
                     isSmall: false,
                     isCompactMedium: isCompactMedium,
-                    fetchedAt: fetchedAt
+                    fetchedAt: fetchedAt,
+                    showLineUnderTags: showLineUnderTags
                 )
             }
 
@@ -1149,61 +1164,179 @@ struct MediumMeridianDirectionDeck: View {
 }
 
 struct ThreeTierArrivalTimesRow: View {
+    @Environment(\.widgetRenderingMode) private var widgetRenderingMode
+
     let arrivals: [Arrival]
     let entryDate: Date
     let isSmall: Bool
     var isCompactMedium: Bool = false
     var fetchedAt: Date? = nil
+    var showLineUnderTags: Bool = false
+
+    private var isAccented: Bool {
+        widgetRenderingMode == .accented
+    }
+
+    private func resolvedLineBadge(for arrival: Arrival) -> String {
+        (arrival.transitMethod == .line2 || arrival.routeLabel.contains("2")) ? "2" : "1"
+    }
 
     var body: some View {
-        let leadNowFontSize: CGFloat = isSmall ? 13 : (isCompactMedium ? 16 : 17.5)
-        let leadFontSize: CGFloat = isSmall ? 16.5 : (isCompactMedium ? 22 : 24.5)
+        let leadNowFontSize: CGFloat = isSmall ? 12.5 : (isCompactMedium ? 16 : 17.5)
+        let leadFontSize: CGFloat = isSmall ? 16 : (isCompactMedium ? 22 : 24.5)
         let followUpFontSize: CGFloat = isSmall ? 11 : (isCompactMedium ? 12.5 : 13)
+        let shouldShowUnderTags = isAccented && showLineUnderTags
 
-        HStack(alignment: .firstTextBaseline, spacing: isSmall ? 4.5 : 5.5) {
+        HStack(alignment: shouldShowUnderTags ? .bottom : .firstTextBaseline, spacing: isSmall ? 4.5 : 5.5) {
             ForEach(Array(arrivals.prefix(visibleWidgetArrivalLimit).enumerated()), id: \.offset) { index, arrival in
                 let minutes = WidgetArrivalFormatting.minutesUntil(arrival, relativeTo: entryDate, fetchedAt: fetchedAt)
                 let tier = WidgetProximityTier(minutes: minutes)
                 let timeText = minutes == 0 ? "Now" : "\(minutes)m"
                 let color = arrival.transitMethod?.lineColor ?? Color.secondary
+                let lineBadge = resolvedLineBadge(for: arrival)
 
-                if index == 0 && tier == .atPlatform {
-                    // Tier 1: Solid high-contrast boarding pill [Now]
-                    Text("Now")
-                        .font(.system(size: leadNowFontSize, weight: .black, design: .rounded))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, isSmall ? 6 : (isCompactMedium ? 7 : 8))
-                        .padding(.vertical, isSmall ? 2 : (isCompactMedium ? 2.5 : 3))
-                        .background(color, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .contentTransition(.numericText())
-                        .animation(.smooth(duration: 0.25), value: timeText)
-                        .widgetAccentable()
-                } else if index == 0 {
-                    // Lead train: Tier 2 (Soon) is ultra-heavy full saturation; Tier 3 (Far) is calmer
-                    Text(timeText)
-                        .font(.system(
-                            size: leadFontSize,
-                            weight: tier == .arrivingSoon ? .black : .bold,
-                            design: .rounded
-                        ))
-                        .monospacedDigit()
-                        .foregroundStyle(color.opacity(tier == .arrivingSoon ? 1.0 : 0.78))
-                        .contentTransition(.numericText())
-                        .animation(.smooth(duration: 0.25), value: timeText)
-                        .widgetAccentable()
+                if shouldShowUnderTags {
+                    VStack(alignment: .center, spacing: isSmall ? 2 : 2.5) {
+                        arrivalTimeLabel(
+                            index: index,
+                            tier: tier,
+                            timeText: timeText,
+                            color: color,
+                            leadNowFontSize: leadNowFontSize,
+                            leadFontSize: leadFontSize,
+                            followUpFontSize: followUpFontSize
+                        )
+
+                        WidgetLineBadgeDot(
+                            number: lineBadge,
+                            color: color,
+                            diameter: isSmall ? 9.5 : 11
+                        )
+                    }
                 } else {
-                    // Follow-up trains: Soon stays crisp; Far (6m+) steps down to calm 0.65 opacity
-                    Text(timeText)
-                        .font(.system(size: followUpFontSize, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(color.opacity(tier == .arrivingSoon ? 0.95 : 0.65))
-                        .contentTransition(.numericText())
-                        .animation(.smooth(duration: 0.25), value: timeText)
+                    arrivalTimeLabel(
+                        index: index,
+                        tier: tier,
+                        timeText: timeText,
+                        color: color,
+                        leadNowFontSize: leadNowFontSize,
+                        leadFontSize: leadFontSize,
+                        followUpFontSize: followUpFontSize
+                    )
                 }
             }
         }
         .lineLimit(1)
         .minimumScaleFactor(0.65)
+    }
+
+    @ViewBuilder
+    private func arrivalTimeLabel(
+        index: Int,
+        tier: WidgetProximityTier,
+        timeText: String,
+        color: Color,
+        leadNowFontSize: CGFloat,
+        leadFontSize: CGFloat,
+        followUpFontSize: CGFloat
+    ) -> some View {
+        if index == 0 && tier == .atPlatform {
+            if isAccented {
+                // Knock-out boarding pill for Clear / Tinted Liquid Glass mode
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.primary)
+
+                    Text("Now")
+                        .font(.system(size: leadNowFontSize, weight: .black, design: .rounded))
+                        .padding(.horizontal, isSmall ? 5.5 : (isCompactMedium ? 7 : 8))
+                        .padding(.vertical, isSmall ? 1.5 : (isCompactMedium ? 2.5 : 3))
+                        .blendMode(.destinationOut)
+                }
+                .fixedSize()
+                .compositingGroup()
+                .widgetAccentable()
+            } else {
+                // Tier 1: Solid high-contrast boarding pill [Now]
+                Text("Now")
+                    .font(.system(size: leadNowFontSize, weight: .black, design: .rounded))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, isSmall ? 6 : (isCompactMedium ? 7 : 8))
+                    .padding(.vertical, isSmall ? 2 : (isCompactMedium ? 2.5 : 3))
+                    .background(color, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .contentTransition(.numericText())
+                    .animation(.smooth(duration: 0.25), value: timeText)
+                    .widgetAccentable()
+            }
+        } else if index == 0 {
+            // Lead train: Tier 2 (Soon) is ultra-heavy full saturation; Tier 3 (Far) is calmer
+            Text(timeText)
+                .font(.system(
+                    size: leadFontSize,
+                    weight: tier == .arrivingSoon ? .black : .bold,
+                    design: .rounded
+                ))
+                .monospacedDigit()
+                .foregroundStyle(color.opacity(tier == .arrivingSoon ? 1.0 : 0.78))
+                .contentTransition(.numericText())
+                .animation(.smooth(duration: 0.25), value: timeText)
+                .widgetAccentable()
+        } else {
+            // Follow-up trains: Soon stays crisp; Far (6m+) steps down to calm 0.65 opacity
+            Text(timeText)
+                .font(.system(size: followUpFontSize, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(color.opacity(tier == .arrivingSoon ? 0.95 : 0.65))
+                .contentTransition(.numericText())
+                .animation(.smooth(duration: 0.25), value: timeText)
+        }
+    }
+}
+
+/// Renders a 1 Line / 2 Line circular badge that adapts to iOS Clear & Tinted (`.accented`)
+/// Home Screen rendering: Line 1 uses a solid accented circle with a knocked-out "1", while
+/// Line 2 uses a crisp outlined ring with a bright "2" so both lines stay unmistakable without color.
+struct WidgetLineBadgeDot: View {
+    @Environment(\.widgetRenderingMode) private var widgetRenderingMode
+
+    let number: String
+    let color: Color
+    var diameter: CGFloat = 13
+
+    var body: some View {
+        let fontSize = max(6.8, diameter * 0.66)
+        if widgetRenderingMode == .accented {
+            if number == "2" {
+                ZStack {
+                    Circle()
+                        .fill(Color.primary.opacity(0.14))
+                    Circle()
+                        .strokeBorder(Color.primary, lineWidth: diameter >= 12 ? 1.15 : 1.0)
+                    Text(number)
+                        .font(.system(size: fontSize, weight: .black, design: .rounded))
+                        .foregroundStyle(.primary)
+                }
+                .frame(width: diameter, height: diameter)
+                .widgetAccentable()
+            } else {
+                ZStack {
+                    Circle()
+                        .fill(Color.primary)
+                    Text(number)
+                        .font(.system(size: fontSize, weight: .black, design: .rounded))
+                        .blendMode(.destinationOut)
+                }
+                .frame(width: diameter, height: diameter)
+                .compositingGroup()
+                .widgetAccentable()
+            }
+        } else {
+            Text(number)
+                .font(.system(size: fontSize, weight: .black, design: .rounded))
+                .foregroundStyle(.white)
+                .frame(width: diameter, height: diameter)
+                .background(color, in: Circle())
+        }
     }
 }
 
@@ -1214,12 +1347,7 @@ struct WidgetLineLegendItem: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Text(number)
-                .font(.system(size: 8.5, weight: .black, design: .rounded))
-                .foregroundStyle(.white)
-                .frame(width: 13, height: 13)
-                .background(color, in: Circle())
-                .widgetAccentable()
+            WidgetLineBadgeDot(number: number, color: color, diameter: 13)
 
             Text(label)
                 .font(.system(size: 9.5, weight: .semibold))
@@ -1287,6 +1415,7 @@ struct StationAccurateMeridianView: View {
     }
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.widgetRenderingMode) private var widgetRenderingMode
 
     let platformLayout: StationPlatformLayout
     let trainStyle: WidgetTrainStyle
@@ -1297,6 +1426,15 @@ struct StationAccurateMeridianView: View {
     let styleMode: StyleMode
     var isCompactMedium: Bool = false
     var fetchedAt: Date? = nil
+    var differentiateLinesInAccented: Bool = false
+
+    private var isAccented: Bool {
+        widgetRenderingMode == .accented
+    }
+
+    private func isOutlinedAccentedTrain(_ train: PlottedTrain) -> Bool {
+        isAccented && differentiateLinesInAccented && train.lineBadge == "2"
+    }
 
     private struct PlottedTrain: Identifiable {
         let id: String
@@ -1511,6 +1649,7 @@ struct StationAccurateMeridianView: View {
 
         if train.tier == .furtherAway {
             // Tier 3 (6m+): Compact hollow wireframe marker on outer dashed horizon matching selected silhouette
+            let ghostFill = isAccented ? Color.clear : ghostInteriorColor
             switch trainStyle {
             case .aeroN700:
                 let ghostShape = bulletTrainBodyPath(
@@ -1524,9 +1663,10 @@ struct StationAccurateMeridianView: View {
                 )
                 ZStack {
                     ghostShape
-                        .fill(ghostInteriorColor)
+                        .fill(ghostFill)
                     ghostShape
                         .stroke(effectiveColor.opacity(0.85), lineWidth: 1.4)
+                        .widgetAccentable()
                 }
 
             case .chevrons:
@@ -1541,26 +1681,29 @@ struct StationAccurateMeridianView: View {
                 )
                 ZStack {
                     ghostChevron
-                        .fill(ghostInteriorColor)
+                        .fill(ghostFill)
                     ghostChevron
                         .stroke(
                             effectiveColor.opacity(0.85),
                             style: StrokeStyle(lineWidth: 1.4, lineJoin: .round)
                         )
+                        .widgetAccentable()
                 }
 
             case .linePucks:
                 Circle()
-                    .fill(ghostInteriorColor)
+                    .fill(ghostFill)
                     .frame(width: 6.8, height: 6.8)
                     .overlay(
                         Circle()
                             .strokeBorder(effectiveColor.opacity(0.85), lineWidth: 1.55)
+                            .widgetAccentable()
                     )
                     .position(x: x, y: y)
             }
         } else {
             let isDocked = train.tier == .atPlatform
+            let isOutlinedAccented = isOutlinedAccentedTrain(train)
             switch trainStyle {
             case .aeroN700:
                 aeroN700TrainView(
@@ -1570,7 +1713,8 @@ struct StationAccurateMeridianView: View {
                     safeH: safeH,
                     platformEdgeX: platformEdgeX,
                     isNorthbound: isNorthbound,
-                    isDocked: isDocked
+                    isDocked: isDocked,
+                    isOutlinedAccented: isOutlinedAccented
                 )
 
             case .chevrons:
@@ -1581,7 +1725,8 @@ struct StationAccurateMeridianView: View {
                     safeH: safeH,
                     platformEdgeX: platformEdgeX,
                     isNorthbound: isNorthbound,
-                    isDocked: isDocked
+                    isDocked: isDocked,
+                    isOutlinedAccented: isOutlinedAccented
                 )
 
             case .linePucks:
@@ -1592,7 +1737,8 @@ struct StationAccurateMeridianView: View {
                     y: y,
                     platformEdgeX: platformEdgeX,
                     isNorthbound: isNorthbound,
-                    isDocked: isDocked
+                    isDocked: isDocked,
+                    isOutlinedAccented: isOutlinedAccented
                 )
             }
         }
@@ -1608,7 +1754,8 @@ struct StationAccurateMeridianView: View {
         safeH: CGFloat,
         platformEdgeX: CGFloat,
         isNorthbound: Bool,
-        isDocked: Bool
+        isDocked: Bool,
+        isOutlinedAccented: Bool
     ) -> some View {
         let dir: CGFloat = isNorthbound ? -1 : 1
         let bodyShape = bulletTrainBodyPath(
@@ -1620,67 +1767,105 @@ struct StationAccurateMeridianView: View {
             noseCurvePull: 0.62,
             isNorthbound: isNorthbound
         )
+        let visor = n700VisorPath(x: x, y: y, isNorthbound: isNorthbound, scale: isDocked ? 1.05 : 1.0)
+        let spinePath = Path { p in
+            p.move(to: CGPoint(x: x, y: y - dir * 1.2))
+            p.addLine(to: CGPoint(x: x, y: y - dir * (isDocked ? 7.2 : 6.0)))
+        }
         let lampY = y + dir * (isDocked ? 8.0 : 7.6)
         let coneEndY = lampY + dir * (isDocked ? 3.6 : 7.4)
         let warmBeam = Color.soundlyWarmBeam
 
-        ZStack {
-            if isDocked {
-                dockedAuraAndDoorBridges(effectiveColor: effectiveColor, x: x, y: y, platformEdgeX: platformEdgeX)
-            }
+        if isAccented {
+            ZStack {
+                if isDocked {
+                    dockedAuraAndDoorBridges(effectiveColor: effectiveColor, x: x, y: y, platformEdgeX: platformEdgeX)
+                }
 
-            // Swept Twin Warm-Ivory Headlight Cones
-            dualHeadlightConesPath(
-                x: x,
-                lampOffset: 1.45,
-                outerFlare: 2.65,
-                innerFlare: 0.75,
-                lampY: lampY,
-                coneEndY: coneEndY
-            )
-            .fill(
-                LinearGradient(
-                    colors: [
-                        warmBeam.opacity(styleOpacity(isDocked ? 0.55 : (colorScheme == .dark ? 0.90 : 0.85))),
-                        warmBeam.opacity(styleOpacity(isDocked ? 0.18 : 0.36)),
-                        Color.clear,
-                    ],
-                    startPoint: UnitPoint(x: 0.5, y: lampY / safeH),
-                    endPoint: UnitPoint(x: 0.5, y: coneEndY / safeH)
+                if isOutlinedAccented {
+                    // 2 Line on shared corridor: frosted translucent fill + crisp stroke + bright visor
+                    ZStack {
+                        bodyShape
+                            .fill(Color.primary.opacity(0.18))
+                        bodyShape
+                            .stroke(Color.primary, style: StrokeStyle(lineWidth: 1.3, lineJoin: .round))
+                        visor
+                            .fill(Color.primary)
+                        spinePath
+                            .stroke(Color.primary.opacity(0.75), style: StrokeStyle(lineWidth: 1.0, lineCap: .round))
+                    }
+                    .widgetAccentable()
+                } else {
+                    // 1 Line (or single-line station): solid accented fuselage with knocked-out visor & spine
+                    ZStack {
+                        bodyShape
+                            .fill(Color.primary)
+                        visor
+                            .fill(Color.black)
+                            .blendMode(.destinationOut)
+                        spinePath
+                            .stroke(Color.black, style: StrokeStyle(lineWidth: 1.15, lineCap: .round))
+                            .blendMode(.destinationOut)
+                    }
+                    .compositingGroup()
+                    .widgetAccentable()
+                }
+            }
+        } else {
+            ZStack {
+                if isDocked {
+                    dockedAuraAndDoorBridges(effectiveColor: effectiveColor, x: x, y: y, platformEdgeX: platformEdgeX)
+                }
+
+                // Swept Twin Warm-Ivory Headlight Cones
+                dualHeadlightConesPath(
+                    x: x,
+                    lampOffset: 1.45,
+                    outerFlare: 2.65,
+                    innerFlare: 0.75,
+                    lampY: lampY,
+                    coneEndY: coneEndY
                 )
-            )
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            warmBeam.opacity(styleOpacity(isDocked ? 0.55 : (colorScheme == .dark ? 0.90 : 0.85))),
+                            warmBeam.opacity(styleOpacity(isDocked ? 0.18 : 0.36)),
+                            Color.clear,
+                        ],
+                        startPoint: UnitPoint(x: 0.5, y: lampY / safeH),
+                        endPoint: UnitPoint(x: 0.5, y: coneEndY / safeH)
+                    )
+                )
 
-            bodyShape
-                .fill(effectiveColor)
-                .widgetAccentable()
+                bodyShape
+                    .fill(effectiveColor)
+                    .widgetAccentable()
 
-            bodyShape
-                .stroke(Color.white.opacity(styleOpacity(1.0)), lineWidth: isDocked ? 1.25 : 1.15)
+                bodyShape
+                    .stroke(Color.white.opacity(styleOpacity(1.0)), lineWidth: isDocked ? 1.25 : 1.15)
 
-            // Aero Fuselage Spine Stripe
-            Path { p in
-                p.move(to: CGPoint(x: x, y: y - dir * 1.2))
-                p.addLine(to: CGPoint(x: x, y: y - dir * (isDocked ? 7.2 : 6.0)))
+                // Aero Fuselage Spine Stripe
+                spinePath
+                    .stroke(Color.white.opacity(styleOpacity(0.45)), style: StrokeStyle(lineWidth: 1.0, lineCap: .round))
+
+                // Dark Recessed Wrap-Around Cockpit Visor
+                visor.fill(Color.soundlyCabVisor.opacity(styleOpacity(1.0)))
+                visor.stroke(Color.white.opacity(styleOpacity(0.85)), lineWidth: 0.65)
+
+                // Angled Dual Tip Warm-Ivory Headlamps
+                Ellipse()
+                    .fill(warmBeam.opacity(styleOpacity(1.0)))
+                    .frame(width: 1.7, height: 2.3)
+                    .rotationEffect(.degrees(isNorthbound ? -14 : 14))
+                    .position(x: x - 1.45, y: lampY)
+
+                Ellipse()
+                    .fill(warmBeam.opacity(styleOpacity(1.0)))
+                    .frame(width: 1.7, height: 2.3)
+                    .rotationEffect(.degrees(isNorthbound ? 14 : -14))
+                    .position(x: x + 1.45, y: lampY)
             }
-            .stroke(Color.white.opacity(styleOpacity(0.45)), style: StrokeStyle(lineWidth: 1.0, lineCap: .round))
-
-            // Dark Recessed Wrap-Around Cockpit Visor
-            let visor = n700VisorPath(x: x, y: y, isNorthbound: isNorthbound, scale: isDocked ? 1.05 : 1.0)
-            visor.fill(Color.soundlyCabVisor.opacity(styleOpacity(1.0)))
-            visor.stroke(Color.white.opacity(styleOpacity(0.85)), lineWidth: 0.65)
-
-            // Angled Dual Tip Warm-Ivory Headlamps
-            Ellipse()
-                .fill(warmBeam.opacity(styleOpacity(1.0)))
-                .frame(width: 1.7, height: 2.3)
-                .rotationEffect(.degrees(isNorthbound ? -14 : 14))
-                .position(x: x - 1.45, y: lampY)
-
-            Ellipse()
-                .fill(warmBeam.opacity(styleOpacity(1.0)))
-                .frame(width: 1.7, height: 2.3)
-                .rotationEffect(.degrees(isNorthbound ? 14 : -14))
-                .position(x: x + 1.45, y: lampY)
         }
     }
 
@@ -1694,26 +1879,62 @@ struct StationAccurateMeridianView: View {
         safeH: CGFloat,
         platformEdgeX: CGFloat,
         isNorthbound: Bool,
-        isDocked: Bool
+        isDocked: Bool,
+        isOutlinedAccented: Bool
     ) -> some View {
         if isDocked {
-            ZStack {
-                dockedAuraAndDoorBridges(effectiveColor: effectiveColor, x: x, y: y, platformEdgeX: platformEdgeX)
+            if isAccented {
+                ZStack {
+                    dockedAuraAndDoorBridges(effectiveColor: effectiveColor, x: x, y: y, platformEdgeX: platformEdgeX)
 
-                Capsule()
-                    .fill(effectiveColor)
-                    .widgetAccentable()
-                    .frame(width: 8.8, height: 18.0)
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(Color.white.opacity(styleOpacity(1.0)), lineWidth: 1.45)
-                    )
-                    .position(x: x, y: y)
+                    if isOutlinedAccented {
+                        ZStack {
+                            Capsule()
+                                .fill(Color.primary.opacity(0.18))
+                                .frame(width: 8.8, height: 18.0)
+                            Capsule()
+                                .strokeBorder(Color.primary, lineWidth: 1.35)
+                                .frame(width: 8.8, height: 18.0)
+                            Circle()
+                                .fill(Color.primary)
+                                .frame(width: 3.6, height: 3.6)
+                        }
+                        .position(x: x, y: y)
+                        .widgetAccentable()
+                    } else {
+                        ZStack {
+                            Capsule()
+                                .fill(Color.primary)
+                                .frame(width: 8.8, height: 18.0)
+                            Circle()
+                                .fill(Color.black)
+                                .frame(width: 4.0, height: 4.0)
+                                .blendMode(.destinationOut)
+                        }
+                        .position(x: x, y: y)
+                        .compositingGroup()
+                        .widgetAccentable()
+                    }
+                }
+            } else {
+                ZStack {
+                    dockedAuraAndDoorBridges(effectiveColor: effectiveColor, x: x, y: y, platformEdgeX: platformEdgeX)
 
-                Circle()
-                    .fill(Color.white.opacity(styleOpacity(1.0)))
-                    .frame(width: 3.8, height: 3.8)
-                    .position(x: x, y: y)
+                    Capsule()
+                        .fill(effectiveColor)
+                        .widgetAccentable()
+                        .frame(width: 8.8, height: 18.0)
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(Color.white.opacity(styleOpacity(1.0)), lineWidth: 1.45)
+                        )
+                        .position(x: x, y: y)
+
+                    Circle()
+                        .fill(Color.white.opacity(styleOpacity(1.0)))
+                        .frame(width: 3.8, height: 3.8)
+                        .position(x: x, y: y)
+                }
             }
         } else {
             let dir: CGFloat = isNorthbound ? -1 : 1
@@ -1729,33 +1950,49 @@ struct StationAccurateMeridianView: View {
                 isNorthbound: isNorthbound
             )
 
-            ZStack {
-                // Fading velocity wake behind moving chevron
-                Path { p in
-                    p.move(to: CGPoint(x: x, y: wakeStartY))
-                    p.addLine(to: CGPoint(x: x, y: wakeEndY))
-                }
-                .stroke(
-                    LinearGradient(
-                        colors: [
-                            effectiveColor.opacity(styleOpacity(colorScheme == .dark ? 0.56 : 0.42)),
-                            Color.clear,
-                        ],
-                        startPoint: UnitPoint(x: 0.5, y: wakeStartY / safeH),
-                        endPoint: UnitPoint(x: 0.5, y: wakeEndY / safeH)
-                    ),
-                    style: StrokeStyle(lineWidth: 3.6, lineCap: .round)
-                )
-
-                chevronShape
-                    .fill(effectiveColor)
+            if isAccented {
+                if isOutlinedAccented {
+                    ZStack {
+                        chevronShape
+                            .fill(Color.primary.opacity(0.18))
+                        chevronShape
+                            .stroke(Color.primary, style: StrokeStyle(lineWidth: 1.35, lineJoin: .round))
+                    }
                     .widgetAccentable()
-
-                chevronShape
+                } else {
+                    chevronShape
+                        .fill(Color.primary)
+                        .widgetAccentable()
+                }
+            } else {
+                ZStack {
+                    // Fading velocity wake behind moving chevron
+                    Path { p in
+                        p.move(to: CGPoint(x: x, y: wakeStartY))
+                        p.addLine(to: CGPoint(x: x, y: wakeEndY))
+                    }
                     .stroke(
-                        Color.white.opacity(styleOpacity(1.0)),
-                        style: StrokeStyle(lineWidth: 1.3, lineJoin: .round)
+                        LinearGradient(
+                            colors: [
+                                effectiveColor.opacity(styleOpacity(colorScheme == .dark ? 0.56 : 0.42)),
+                                Color.clear,
+                            ],
+                            startPoint: UnitPoint(x: 0.5, y: wakeStartY / safeH),
+                            endPoint: UnitPoint(x: 0.5, y: wakeEndY / safeH)
+                        ),
+                        style: StrokeStyle(lineWidth: 3.6, lineCap: .round)
                     )
+
+                    chevronShape
+                        .fill(effectiveColor)
+                        .widgetAccentable()
+
+                    chevronShape
+                        .stroke(
+                            Color.white.opacity(styleOpacity(1.0)),
+                            style: StrokeStyle(lineWidth: 1.3, lineJoin: .round)
+                        )
+                }
             }
         }
     }
@@ -1770,50 +2007,131 @@ struct StationAccurateMeridianView: View {
         y: CGFloat,
         platformEdgeX: CGFloat,
         isNorthbound: Bool,
-        isDocked: Bool
+        isDocked: Bool,
+        isOutlinedAccented: Bool
     ) -> some View {
         if isDocked {
-            ZStack {
-                dockedAuraAndDoorBridges(effectiveColor: effectiveColor, x: x, y: y, platformEdgeX: platformEdgeX)
+            if isAccented {
+                ZStack {
+                    dockedAuraAndDoorBridges(effectiveColor: effectiveColor, x: x, y: y, platformEdgeX: platformEdgeX)
 
-                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                    .fill(effectiveColor)
-                    .widgetAccentable()
-                    .frame(width: 11.8, height: 18.2)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                            .strokeBorder(Color.white.opacity(styleOpacity(1.0)), lineWidth: 1.4)
-                    )
-                    .position(x: x, y: y)
+                    if isOutlinedAccented {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                .fill(Color.primary.opacity(0.18))
+                                .frame(width: 11.8, height: 18.2)
+                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                .strokeBorder(Color.primary, lineWidth: 1.35)
+                                .frame(width: 11.8, height: 18.2)
+                            Text(lineBadge)
+                                .font(.system(size: 8.5, weight: .black, design: .rounded))
+                                .foregroundStyle(.primary)
+                        }
+                        .position(x: x, y: y)
+                        .widgetAccentable()
+                    } else {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                .fill(Color.primary)
+                                .frame(width: 11.8, height: 18.2)
+                            Text(lineBadge)
+                                .font(.system(size: 8.5, weight: .black, design: .rounded))
+                                .blendMode(.destinationOut)
+                        }
+                        .position(x: x, y: y)
+                        .compositingGroup()
+                        .widgetAccentable()
+                    }
+                }
+            } else {
+                ZStack {
+                    dockedAuraAndDoorBridges(effectiveColor: effectiveColor, x: x, y: y, platformEdgeX: platformEdgeX)
 
-                Text(lineBadge)
-                    .font(.system(size: 8.5, weight: .black, design: .rounded))
-                    .foregroundStyle(Color.white.opacity(styleOpacity(1.0)))
-                    .position(x: x, y: y)
+                    RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                        .fill(effectiveColor)
+                        .widgetAccentable()
+                        .frame(width: 11.8, height: 18.2)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                .strokeBorder(Color.white.opacity(styleOpacity(1.0)), lineWidth: 1.4)
+                        )
+                        .position(x: x, y: y)
+
+                    Text(lineBadge)
+                        .font(.system(size: 8.5, weight: .black, design: .rounded))
+                        .foregroundStyle(Color.white.opacity(styleOpacity(1.0)))
+                        .position(x: x, y: y)
+                }
             }
         } else {
-            ZStack {
-                Capsule()
-                    .fill(effectiveColor)
-                    .widgetAccentable()
-                    .frame(width: 12.0, height: 16.8)
-                    .overlay(
+            if isAccented {
+                if isOutlinedAccented {
+                    ZStack {
                         Capsule()
-                            .strokeBorder(Color.white.opacity(styleOpacity(1.0)), lineWidth: 1.25)
+                            .fill(Color.primary.opacity(0.18))
+                            .frame(width: 12.0, height: 16.8)
+                            .position(x: x, y: y)
+                        Capsule()
+                            .strokeBorder(Color.primary, lineWidth: 1.3)
+                            .frame(width: 12.0, height: 16.8)
+                            .position(x: x, y: y)
+                        puckArrowPath(
+                            x: x,
+                            y: y + (isNorthbound ? -3.9 : 3.9),
+                            isNorthbound: isNorthbound
+                        )
+                        .fill(Color.primary)
+                        Text(lineBadge)
+                            .font(.system(size: 7.6, weight: .black, design: .rounded))
+                            .foregroundStyle(.primary)
+                            .position(x: x, y: y + (isNorthbound ? 2.4 : -2.4))
+                    }
+                    .widgetAccentable()
+                } else {
+                    ZStack {
+                        Capsule()
+                            .fill(Color.primary)
+                            .frame(width: 12.0, height: 16.8)
+                            .position(x: x, y: y)
+                        puckArrowPath(
+                            x: x,
+                            y: y + (isNorthbound ? -3.9 : 3.9),
+                            isNorthbound: isNorthbound
+                        )
+                        .fill(Color.black)
+                        .blendMode(.destinationOut)
+                        Text(lineBadge)
+                            .font(.system(size: 7.6, weight: .black, design: .rounded))
+                            .blendMode(.destinationOut)
+                            .position(x: x, y: y + (isNorthbound ? 2.4 : -2.4))
+                    }
+                    .compositingGroup()
+                    .widgetAccentable()
+                }
+            } else {
+                ZStack {
+                    Capsule()
+                        .fill(effectiveColor)
+                        .widgetAccentable()
+                        .frame(width: 12.0, height: 16.8)
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(Color.white.opacity(styleOpacity(1.0)), lineWidth: 1.25)
+                        )
+                        .position(x: x, y: y)
+
+                    puckArrowPath(
+                        x: x,
+                        y: y + (isNorthbound ? -3.9 : 3.9),
+                        isNorthbound: isNorthbound
                     )
-                    .position(x: x, y: y)
+                    .fill(Color.white.opacity(styleOpacity(1.0)))
 
-                puckArrowPath(
-                    x: x,
-                    y: y + (isNorthbound ? -3.9 : 3.9),
-                    isNorthbound: isNorthbound
-                )
-                .fill(Color.white.opacity(styleOpacity(1.0)))
-
-                Text(lineBadge)
-                    .font(.system(size: 7.6, weight: .black, design: .rounded))
-                    .foregroundStyle(Color.white.opacity(styleOpacity(1.0)))
-                    .position(x: x, y: y + (isNorthbound ? 2.4 : -2.4))
+                    Text(lineBadge)
+                        .font(.system(size: 7.6, weight: .black, design: .rounded))
+                        .foregroundStyle(Color.white.opacity(styleOpacity(1.0)))
+                        .position(x: x, y: y + (isNorthbound ? 2.4 : -2.4))
+                }
             }
         }
     }
@@ -1825,21 +2143,29 @@ struct StationAccurateMeridianView: View {
         y: CGFloat,
         platformEdgeX: CGFloat
     ) -> some View {
-        ZStack {
+        if isAccented {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(effectiveColor.opacity(colorScheme == .dark ? 0.40 : 0.24))
+                .fill(Color.primary.opacity(0.16))
                 .frame(width: 12.6, height: 24.0)
                 .position(x: x, y: y)
+                .widgetAccentable()
+        } else {
+            ZStack {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(effectiveColor.opacity(colorScheme == .dark ? 0.40 : 0.24))
+                    .frame(width: 12.6, height: 24.0)
+                    .position(x: x, y: y)
 
-            Path { p in
-                let x1 = min(x, platformEdgeX)
-                let x2 = max(x, platformEdgeX)
-                for dy in [-5.5, 0.0, 5.5] {
-                    p.move(to: CGPoint(x: x1, y: y + dy))
-                    p.addLine(to: CGPoint(x: x2, y: y + dy))
+                Path { p in
+                    let x1 = min(x, platformEdgeX)
+                    let x2 = max(x, platformEdgeX)
+                    for dy in [-5.5, 0.0, 5.5] {
+                        p.move(to: CGPoint(x: x1, y: y + dy))
+                        p.addLine(to: CGPoint(x: x2, y: y + dy))
+                    }
                 }
+                .stroke(Color.white.opacity(styleOpacity(1.0)), style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
             }
-            .stroke(Color.white.opacity(styleOpacity(1.0)), style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
         }
     }
 

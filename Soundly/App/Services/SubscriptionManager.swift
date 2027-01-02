@@ -92,7 +92,7 @@ final class SubscriptionManager {
 
         self.lastEffectiveIsPro = ProAccessRules.isProEnabled(in: resolvedDefaults)
 
-        guard startStoreKitListeners else { return }
+        guard startStoreKitListeners && ProAccessRules.isPaywallEnabled else { return }
 
         // Start listening to StoreKit 2 transaction updates immediately on launch so external
         // Offer Code / Promo Code redemptions (`apps.apple.com/redeem`) and Ask-to-Buy approvals
@@ -210,6 +210,8 @@ final class SubscriptionManager {
     }
 
     func presentPaywall(trigger: PaywallEntryTrigger) {
+        let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        guard ProAccessRules.isPaywallEnabled || isRunningTests else { return }
         clearMessages()
         AppAnalytics.logPaywallViewed(trigger: trigger.rawValue)
         presentedPaywallTrigger = trigger
@@ -459,8 +461,11 @@ final class SubscriptionManager {
                 gracePeriodExpirationDate = nil
                 expirationDate = nil
             }
-            Task { [weak self] in
-                await self?.refreshEntitlements()
+            let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            if ProAccessRules.isPaywallEnabled || isRunningTests {
+                Task { [weak self] in
+                    await self?.refreshEntitlements()
+                }
             }
         }
     }

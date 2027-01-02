@@ -241,3 +241,101 @@ struct FeedbackConfirmationToast: View {
         .liquidGlassCapsule(tint: .green, interactive: false)
     }
 }
+
+/// Style B bottom half-sheet displaying a personal developer reply to a rider's feedback.
+struct DeveloperReplySheetView: View {
+    let message: DeveloperReplyMessage
+    let onDismiss: () -> Void
+    let onFollowUp: () -> Void
+
+    var body: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.system(size: 11, weight: .bold))
+                        Text((message.badge ?? "UPDATE FROM SOUNDLY").uppercased())
+                            .font(.system(size: 10.5, weight: .heavy, design: .rounded))
+                            .tracking(0.4)
+                    }
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.accentColor.opacity(0.16), in: Capsule())
+
+                    Spacer(minLength: 8)
+
+                    Text(message.senderLabel)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Text(message.title)
+                    .font(.title3.bold())
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let quote = message.quotedFeedback {
+                    HStack(alignment: .top, spacing: 10) {
+                        Capsule()
+                            .fill(Color.accentColor.opacity(0.8))
+                            .frame(width: 3)
+
+                        Text("“\(quote)”")
+                            .font(.footnote)
+                            .italic()
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+
+                Text(message.body)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 10) {
+                    Button {
+                        HapticFeedback.playNotification(type: .success)
+                        onDismiss()
+                    } label: {
+                        Text("Awesome, thanks!")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                            .liquidGlassCapsule(tint: .accentColor, interactive: true)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        HapticFeedback.playImpact(style: .light)
+                        onFollowUp()
+                    } label: {
+                        Text("Follow Up")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 18)
+                            .frame(height: 46)
+                            .liquidGlassCapsule(interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 4)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 22)
+            .padding(.bottom, 18)
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(28)
+    }
+}

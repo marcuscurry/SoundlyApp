@@ -23,11 +23,7 @@ Soundly is a Seattle-area Link light rail transit app for iPhone backed by Googl
 ## Analytics, Crash Reporting & Optional Feedback
 
 - Soundly uses **Firebase Analytics** (unlinked product interaction events such as station selection, stop search counts, widget configuration, and IP-derived coarse region) and **Firebase Crashlytics** (crash traces and transit feed error breadcrumbs) to maintain reliability without cross-app tracking.
-- If you submit an in-app bug report, feature idea, or watched-train arrival accuracy rating while signed in, your feedback and optional privacy-safe app diagnostics (app version, build number, iOS version, device model, Soundly Pro tier state, selected station name, active line filter, and transit feed health—never GPS coordinates or Ride Stats logs) are stored in Cloud Firestore under your user ID so we can diagnose and fix issues.
-
-## Soundly Pro Purchases
-
-- Soundly Pro subscriptions and lifetime unlocks are processed directly by Apple through StoreKit. Soundly never receives or stores your payment card or billing details.
+- If you submit an in-app bug report, feature idea, or watched-train arrival accuracy rating while signed in, your feedback and optional privacy-safe app diagnostics (app version, build number, iOS version, device model, selected station name, active line filter, and transit feed health—never GPS coordinates or Ride Stats logs) are stored in Cloud Firestore under your user ID so we can diagnose and fix issues.
 
 ## Contact
 

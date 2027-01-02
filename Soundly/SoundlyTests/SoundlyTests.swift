@@ -4860,6 +4860,225 @@ final class SoundlyTests: XCTestCase {
         XCTAssertTrue(store.isWatchingSavedRouteArrival(line2SouthboundSoon, route: sharedRoute))
         XCTAssertEqual(store.activeWatch?.lineLabel, "2 Line")
     }
+
+    func testSavedRoutePinAndReorderPreservesGroupingAndLegacyDecoding() throws {
+        // 1. Legacy JSON without `isPinned` decodes cleanly with `isPinned == false`.
+        let legacyJSON = """
+        [{"id":"legacy-1","transitMethod":"1 Line","originStationID":"Roosevelt Station","destinationStationID":"Westlake Station"}]
+        """
+        let decodedLegacy = SavedRoute.decodeList(from: legacyJSON)
+        XCTAssertEqual(decodedLegacy.count, 1)
+        XCTAssertFalse(decodedLegacy[0].isPinned)
+
+        // 2. Pinning moves route to top of pinned group; unpinning returns it to top of unpinned group.
+        let r1 = SavedRoute(id: "r1", transitMethod: .line1, originStationID: "Roosevelt Station", destinationStationID: "Westlake Station")
+        let r2 = SavedRoute(id: "r2", transitMethod: .line1, originStationID: "Northgate Station", destinationStationID: "UW Station")
+        let r3 = SavedRoute(id: "r3", transitMethod: .line2, originStationID: "Westlake Station", destinationStationID: "Bellevue Downtown")
+
+        var routes = [r1, r2, r3]
+        routes = SavedRoute.togglingPin(routeID: "r3", in: routes)
+        XCTAssertEqual(routes.map(\.id), ["r3", "r1", "r2"])
+        XCTAssertTrue(routes[0].isPinned)
+
+        routes = SavedRoute.togglingPin(routeID: "r2", in: routes)
+        XCTAssertEqual(routes.map(\.id), ["r2", "r3", "r1"])
+        XCTAssertEqual(routes.map(\.isPinned), [true, true, false])
+
+        // 3. Reordering within pinned group works, and dragging across the pin boundary clamps within the route's group.
+        routes = SavedRoute.reordering(movingID: "r2", over: "r3", in: routes)
+        XCTAssertEqual(routes.map(\.id), ["r3", "r2", "r1"])
+
+        // Attempting to drag pinned r3 below unpinned r1 clamps to end of pinned group (index 1).
+        routes = SavedRoute.reordering(movingID: "r3", over: "r1", in: routes)
+        XCTAssertEqual(routes.map(\.id), ["r2", "r3", "r1"])
+        XCTAssertEqual(routes.map(\.isPinned), [true, true, false])
+
+        // Attempting to drag unpinned r1 above pinned r2 keeps r1 in unpinned group.
+        routes = SavedRoute.reordering(movingID: "r1", over: "r2", in: routes)
+        XCTAssertEqual(routes.map(\.id), ["r2", "r3", "r1"])
+
+        // 4. Reversing direction preserves `isPinned`.
+        XCTAssertTrue(routes[0].reversedDirection().isPinned)
+
+        // 5. Unpinning moves route to top of unpinned section.
+        routes = SavedRoute.togglingPin(routeID: "r2", in: routes)
+        XCTAssertEqual(routes.map(\.id), ["r3", "r2", "r1"])
+        XCTAssertEqual(routes.map(\.isPinned), [true, false, false])
+
+        // 6. Nearest-origin sorting floats routes departing from the closest station without mutating stored order.
+        let westlakeCoord = try XCTUnwrap(TransitStation.stationPair(id: "Westlake Station")?.centerCoordinate)
+        let nearWestlake = CLLocation(latitude: westlakeCoord.latitude, longitude: westlakeCoord.longitude)
+        let nearestOrdered = SavedRoute.sortedByNearestOrigin([r1, r2, r3], to: nearWestlake)
+        XCTAssertEqual(nearestOrdered.first?.id, "r3")
+        XCTAssertEqual(
+            SavedRoute.nearestOriginStationID(in: [r1, r2, r3], to: nearWestlake),
+            "Westlake Station"
+        )
+        XCTAssertEqual(SavedRoute.sortedByNearestOrigin([r1, r2, r3], to: nil).map(\.id), ["r1", "r2", "r3"])
+    }
+
+    func testSavedRouteReorderGeometryHandlesVariableHeightsMidpointsPinBoundsAndAtomicCommit() {
+        let baseOrder = ["p1", "p2", "u1", "u2", "u3"]
+        let heights: [String: CGFloat] = [
+            "p1": 120,
+            "p2": 140,
+            "u1": 130,
+            "u2": 190, // e.g., expanded Plan drawer
+            "u3": 120,
+        ]
+        let spacing: CGFloat = 13
+
+        let tops = SavedRouteReorderGeometry.topOffsets(order: baseOrder, heights: heights, spacing: spacing)
+        XCTAssertEqual(tops["p1"]!, 0, accuracy: 0.01)
+        XCTAssertEqual(tops["p2"]!, 133, accuracy: 0.01)
+        XCTAssertEqual(tops["u1"]!, 286, accuracy: 0.01)
+        XCTAssertEqual(tops["u2"]!, 429, accuracy: 0.01)
+        XCTAssertEqual(tops["u3"]!, 632, accuracy: 0.01)
+
+        // Dragging u3 (top=632, mid=692) upward by -200 -> mid=492, which crosses u2's mid (429 + 95 = 524)
+        // so u3 moves above u2 into index 3, while staying below u1 (mid = 286 + 65 = 351).
+        let afterFirstCross = SavedRouteReorderGeometry.updatedOrder(
+            draggedID: "u3",
+            dragOffsetY: -200,
+            baseOrder: baseOrder,
+            currentProposedOrder: baseOrder,
+            pinnedCount: 2,
+            heights: heights,
+            spacing: spacing
+        )
+        XCTAssertEqual(afterFirstCross, ["p1", "p2", "u1", "u3", "u2"])
+
+        // Dragging u3 far upward (-600) must cross u1 into index 2, but NEVER cross into pinned indices 0..1.
+        let clampedAtPinBoundary = SavedRouteReorderGeometry.updatedOrder(
+            draggedID: "u3",
+            dragOffsetY: -600,
+            baseOrder: baseOrder,
+            currentProposedOrder: afterFirstCross,
+            pinnedCount: 2,
+            heights: heights,
+            spacing: spacing
+        )
+        XCTAssertEqual(clampedAtPinBoundary, ["p1", "p2", "u3", "u1", "u2"])
+
+        // Rubber-band resistance softens pull past the pin boundary instead of letting u3 fly over p1.
+        let rubberOffset = SavedRouteReorderGeometry.rubberBandedOffsetY(
+            rawOffsetY: -600,
+            draggedID: "u3",
+            baseOrder: baseOrder,
+            pinnedCount: 2,
+            heights: heights,
+            spacing: spacing
+        )
+        // Minimum unpinned topY is u1's top (286), so exact boundary offset is 286 - 632 = -346.
+        // Rubber-band allows at most -34pt overshoot beyond -346.
+        XCTAssertLessThan(rubberOffset, -346)
+        XCTAssertGreaterThan(rubberOffset, -380)
+
+        // Atomic commit applies ordered IDs cleanly while preserving pinned-first invariant.
+        let routes = [
+            SavedRoute(id: "p1", transitMethod: .line1, originStationID: "Roosevelt Station", destinationStationID: "Westlake Station", isPinned: true),
+            SavedRoute(id: "p2", transitMethod: .line1, originStationID: "Northgate Station", destinationStationID: "UW Station", isPinned: true),
+            SavedRoute(id: "u1", transitMethod: .line1, originStationID: "Capitol Hill Station", destinationStationID: "SeaTac/Airport Station"),
+            SavedRoute(id: "u2", transitMethod: .line2, originStationID: "Westlake Station", destinationStationID: "Bellevue Downtown"),
+            SavedRoute(id: "u3", transitMethod: .line1, originStationID: "UW Station", destinationStationID: "Westlake Station"),
+        ]
+        let committed = SavedRoute.applyingActiveOrder(clampedAtPinBoundary, to: routes)
+        XCTAssertEqual(committed.map(\.id), ["p1", "p2", "u3", "u1", "u2"])
+    }
+
+    func testDeveloperReplyMessageParsingBuildGatingAndDismissLifecycle() throws {
+        let suiteName = "DeveloperReplyTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // 1. Reject missing or blank required fields.
+        XCTAssertNil(DeveloperReplyMessage.from(id: "bad-1", firestoreData: ["title": "  ", "body": "Hi"]))
+        XCTAssertNil(DeveloperReplyMessage.from(id: "bad-2", firestoreData: ["title": "Hi", "body": ""]))
+
+        // 2. Parse valid message with defaults & optional fields.
+        let t1 = Date(timeIntervalSince1970: 1_760_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_760_000_500)
+        let msgBuild14 = try XCTUnwrap(
+            DeveloperReplyMessage.from(
+                id: "msg-14",
+                firestoreData: [
+                    "title": "Clear & Tinted Widget Fixed!",
+                    "body": "Thanks for reporting this — fixed in Build 14.",
+                    "badge": "FIXED IN BUILD 14",
+                    "quotedFeedback": "The widget under clear or tinted...",
+                    "minBuildNumber": 14,
+                    "createdAt": t2,
+                ]
+            )
+        )
+        XCTAssertEqual(msgBuild14.senderLabel, DeveloperReplyMessage.defaultSenderLabel)
+        XCTAssertEqual(msgBuild14.badge, "FIXED IN BUILD 14")
+        XCTAssertEqual(msgBuild14.minBuildNumber, 14)
+
+        let msgAnyBuild = try XCTUnwrap(
+            DeveloperReplyMessage.from(
+                id: "msg-any",
+                firestoreData: [
+                    "title": "Thanks for testing!",
+                    "body": "We appreciate your feedback.",
+                    "createdAt": t1,
+                ]
+            )
+        )
+
+        let alreadyReadRemote = try XCTUnwrap(
+            DeveloperReplyMessage.from(
+                id: "msg-read",
+                firestoreData: [
+                    "title": "Old Note",
+                    "body": "Already read.",
+                    "createdAt": t2,
+                    "readAt": t2,
+                ]
+            )
+        )
+
+        let service = FeedbackService(defaults: defaults, observeSystemEvents: false)
+
+        // 3. On Build 13, msgBuild14 is gated out; msgAnyBuild surfaces; alreadyReadRemote is ignored.
+        service.applyIncomingDeveloperReplies([msgBuild14, msgAnyBuild, alreadyReadRemote], forUID: "u-test", currentBuildNumber: 13)
+        XCTAssertEqual(service.activeDeveloperReply?.id, "msg-any")
+
+        // 4. On Build 14, newest eligible message (msgBuild14) surfaces; dismissing it persists local read state
+        //    and advances cleanly to the remaining unread message.
+        service.stopListeningForDeveloperReplies()
+        service.applyIncomingDeveloperReplies([msgBuild14, msgAnyBuild, alreadyReadRemote], forUID: "u-test", currentBuildNumber: 14)
+        XCTAssertEqual(service.activeDeveloperReply?.id, "msg-14")
+
+        service.dismissDeveloperReply(msgBuild14, forUID: "u-test")
+        XCTAssertTrue(service.locallyReadDeveloperReplyIDs(forUID: "u-test").contains("msg-14"))
+        XCTAssertEqual(service.activeDeveloperReply?.id, "msg-any")
+
+        // 5. Dismissing the last unread message clears activeDeveloperReply; re-receiving same snapshot never re-shows them.
+        service.dismissDeveloperReply(msgAnyBuild, forUID: "u-test")
+        XCTAssertNil(service.activeDeveloperReply)
+
+        service.applyIncomingDeveloperReplies([msgBuild14, msgAnyBuild, alreadyReadRemote], forUID: "u-test", currentBuildNumber: 14)
+        XCTAssertNil(service.activeDeveloperReply)
+    }
+
+    func testSavedRouteInferredTransitMethodFromStops() {
+        let westlake = TransitStation.stationPair(id: "Westlake Station")
+        let northgate = TransitStation.stationPair(id: "Northgate Station")
+        let seatac = TransitStation.stationPair(id: "SeaTac/Airport Station")
+        let bellevue = TransitStation.stationPair(id: "Bellevue Downtown")
+
+        // Shared corridor (both on 1 & 2 Line) infers .line1 (with isSharedCorridor == true)
+        XCTAssertEqual(SavedRoute.inferredTransitMethod(origin: northgate, destination: westlake), .line1)
+        // 1 Line branch
+        XCTAssertEqual(SavedRoute.inferredTransitMethod(origin: westlake, destination: seatac), .line1)
+        // 2 Line branch
+        XCTAssertEqual(SavedRoute.inferredTransitMethod(origin: westlake, destination: bellevue), .line2)
+        // Cross-branch (1 Line south + 2 Line Eastside) returns nil
+        XCTAssertNil(SavedRoute.inferredTransitMethod(origin: seatac, destination: bellevue))
+        // Identical stop returns nil
+        XCTAssertNil(SavedRoute.inferredTransitMethod(origin: westlake, destination: westlake))
+    }
 }
 
 private final class MockURLProtocol: URLProtocol {

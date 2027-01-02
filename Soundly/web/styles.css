@@ -876,6 +876,74 @@ details.faq-item p {
   margin-bottom: 3rem;
 }
 
+/* Vertical TestFlight Install Steps */
+.install-steps {
+  margin-top: 1.25rem;
+  padding: 1rem 1.15rem;
+  max-width: 30rem;
+  border-radius: 1rem;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-surface);
+}
+
+.install-steps-title {
+  margin: 0 0 0.65rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.install-steps-list {
+  list-style: none;
+  counter-reset: install-step;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.install-steps-list li {
+  counter-increment: install-step;
+  display: flex;
+  align-items: baseline;
+  gap: 0.65rem;
+  font-size: 0.9rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.install-steps-list li::before {
+  content: counter(install-step);
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.35rem;
+  height: 1.35rem;
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--brand-teal) 14%, transparent);
+  color: var(--brand-teal);
+  font-size: 0.75rem;
+  font-weight: 800;
+}
+
+.install-steps-list strong {
+  color: var(--text-primary);
+}
+
+.faq-steps {
+  margin: 0.65rem 0 0;
+  padding-inline-start: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  color: var(--text-secondary);
+  font-size: 0.9375rem;
+}
+
 .split-hero {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.02fr);

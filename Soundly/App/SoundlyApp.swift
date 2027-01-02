@@ -48,6 +48,7 @@ struct SoundlyApp: App {
                 .environment(subscriptionManager)
                 .onOpenURL { url in
                     if ProDeepLink.isPaywallURL(url) {
+                        guard ProAccessRules.isPaywallEnabled else { return }
                         guard authManager.hasActiveSession else {
                             pendingWidgetPaywallDeepLink = true
                             return
@@ -88,7 +89,8 @@ struct SoundlyApp: App {
                             await CommuteAlertService.runDelayCheck()
                         }
                         Task {
-                            if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+                            if ProAccessRules.isPaywallEnabled &&
+                                ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
                                 await subscriptionManager.refreshEntitlements()
                             }
                             if let activeUser = authManager.currentUser {

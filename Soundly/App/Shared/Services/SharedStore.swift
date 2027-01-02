@@ -31,6 +31,7 @@ enum SharedStore {
     nonisolated static let selectedSouthboundStopIDKey = "selectedSouthboundStopID"
     nonisolated static let selectedTransitMethodKey = "selectedTransitMethod"
     nonisolated static let savedRoutesKey = "savedRoutes"
+    nonisolated static let sortSavedRoutesByNearestKey = "sortSavedRoutesByNearest_v1"
     nonisolated static let recentStationIDsKey = "recentStationIDs"
     nonisolated static let profileAvatarBase64Key = "profileAvatarBase64"
     nonisolated static let avatarPendingCloudUploadKey = "avatarPendingCloudUpload"

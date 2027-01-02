@@ -497,8 +497,13 @@ struct TabbedMeridianTimelineProvider: AppIntentTimelineProvider {
 
 struct TabbedMeridianWidgetEntryView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.widgetRenderingMode) private var widgetRenderingMode
 
     let entry: TabbedMeridianWidgetEntry
+
+    private var isAccented: Bool {
+        widgetRenderingMode == .accented
+    }
 
     private var clampedTabs: [TransitStationPair] {
         Array(entry.tabs.prefix(TabbedMeridianWidgetConfig.maxTabs))
@@ -580,16 +585,37 @@ struct TabbedMeridianWidgetEntryView: View {
                             configurationSignature: entry.configurationSignature
                         )
                     ) {
-                        Text(TabbedMeridianWidgetConfig.tabTitle(for: station.name, tabCount: clampedTabs.count))
-                            .font(.system(size: 11.5, weight: isActive ? .heavy : .semibold, design: .rounded))
-                            .foregroundStyle(tabForeground(isActive: isActive))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.76)
-                            .allowsTightening(true)
-                            .padding(.horizontal, 7)
+                        let tabTitle = TabbedMeridianWidgetConfig.tabTitle(for: station.name, tabCount: clampedTabs.count)
+                        if isAccented && isActive {
+                            // Knock-out active station pill for Clear / Tinted Liquid Glass mode
+                            ZStack {
+                                Capsule()
+                                    .fill(Color.primary)
+
+                                Text(tabTitle)
+                                    .font(.system(size: 11.5, weight: .heavy, design: .rounded))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.76)
+                                    .allowsTightening(true)
+                                    .padding(.horizontal, 7)
+                                    .blendMode(.destinationOut)
+                            }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(tabBackground(isActive: isActive), in: Capsule())
+                            .compositingGroup()
+                            .widgetAccentable()
                             .contentShape(Capsule())
+                        } else {
+                            Text(tabTitle)
+                                .font(.system(size: 11.5, weight: isActive ? .heavy : .semibold, design: .rounded))
+                                .foregroundStyle(tabForeground(isActive: isActive))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.76)
+                                .allowsTightening(true)
+                                .padding(.horizontal, 7)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .background(tabBackground(isActive: isActive), in: Capsule())
+                                .contentShape(Capsule())
+                        }
                     }
                     .buttonStyle(.plain)
                 }
@@ -620,7 +646,8 @@ struct TabbedMeridianWidgetEntryView: View {
                     entryDate: entry.date,
                     alignment: .leading,
                     isCompactMedium: true,
-                    fetchedAt: entry.fetchedAt
+                    fetchedAt: entry.fetchedAt,
+                    showLineUnderTags: showsBothLinesInLegend
                 )
 
                 StationAccurateMeridianView(
@@ -632,7 +659,8 @@ struct TabbedMeridianWidgetEntryView: View {
                     isSmall: false,
                     styleMode: .live,
                     isCompactMedium: true,
-                    fetchedAt: entry.fetchedAt
+                    fetchedAt: entry.fetchedAt,
+                    differentiateLinesInAccented: showsBothLinesInLegend
                 )
                 .frame(width: 42, height: 84)
 
@@ -643,7 +671,8 @@ struct TabbedMeridianWidgetEntryView: View {
                     entryDate: entry.date,
                     alignment: .trailing,
                     isCompactMedium: true,
-                    fetchedAt: entry.fetchedAt
+                    fetchedAt: entry.fetchedAt,
+                    showLineUnderTags: showsBothLinesInLegend
                 )
             }
 
@@ -698,12 +727,7 @@ struct TabbedMeridianWidgetEntryView: View {
     }
 
     private func lineNumberDot(_ number: String, color: Color) -> some View {
-        Text(number)
-            .font(.system(size: 8.5, weight: .black, design: .rounded))
-            .foregroundStyle(.white)
-            .frame(width: 13, height: 13)
-            .background(color, in: Circle())
-            .widgetAccentable()
+        WidgetLineBadgeDot(number: number, color: color, diameter: 13)
     }
 
     private var platformTopologyBadge: some View {
@@ -996,6 +1020,9 @@ struct TabbedMeridianWidgetEntryView: View {
     }
 
     private var tabTrackBackground: Color {
+        if isAccented {
+            return Color.primary.opacity(0.12)
+        }
         if isNightSurface {
             return Color.white.opacity(0.08)
         }
@@ -1003,6 +1030,9 @@ struct TabbedMeridianWidgetEntryView: View {
     }
 
     private var tabTrackStroke: Color {
+        if isAccented {
+            return Color.primary.opacity(0.24)
+        }
         if isNightSurface {
             return Color.purple.opacity(0.32)
         }

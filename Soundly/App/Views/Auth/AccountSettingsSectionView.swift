@@ -190,26 +190,28 @@ struct AccountView: View {
                         .padding(.horizontal, 8)
                 }
 
-                Button {
-                    HapticFeedback.playImpact(style: .light)
-                    subscriptionManager.presentPaywall(trigger: .accountBadge)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: subscriptionManager.isPro ? "checkmark.seal.fill" : "umbrella.fill")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.tint)
-                        Text(subscriptionManager.isPro ? subscriptionManager.activePlanDisplayName : "Umbrella (Free) · Upgrade to Pro")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.secondary)
+                if ProAccessRules.isPaywallEnabled {
+                    Button {
+                        HapticFeedback.playImpact(style: .light)
+                        subscriptionManager.presentPaywall(trigger: .accountBadge)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: subscriptionManager.isPro ? "checkmark.seal.fill" : "umbrella.fill")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.tint)
+                            Text(subscriptionManager.isPro ? subscriptionManager.activePlanDisplayName : "Umbrella (Free) · Upgrade to Pro")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .liquidGlassCapsule(tint: subscriptionManager.isPro ? .accentColor.opacity(0.20) : nil, interactive: true)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .liquidGlassCapsule(tint: subscriptionManager.isPro ? .accentColor.opacity(0.20) : nil, interactive: true)
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
 
                 Button {
                     HapticFeedback.playImpact(style: .light)
@@ -352,26 +354,28 @@ struct AccountView: View {
                     }
                 }
 
-                Button {
-                    HapticFeedback.playImpact(style: .light)
-                    subscriptionManager.presentPaywall(trigger: .accountBadge)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: subscriptionManager.isPro ? "checkmark.seal.fill" : "umbrella.fill")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.tint)
-                        Text(subscriptionManager.isPro ? subscriptionManager.activePlanDisplayName : "Umbrella (Free) · Upgrade to Pro")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.secondary)
+                if ProAccessRules.isPaywallEnabled {
+                    Button {
+                        HapticFeedback.playImpact(style: .light)
+                        subscriptionManager.presentPaywall(trigger: .accountBadge)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: subscriptionManager.isPro ? "checkmark.seal.fill" : "umbrella.fill")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.tint)
+                            Text(subscriptionManager.isPro ? subscriptionManager.activePlanDisplayName : "Umbrella (Free) · Upgrade to Pro")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .liquidGlassCapsule(tint: subscriptionManager.isPro ? .accentColor.opacity(0.20) : nil, interactive: true)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .liquidGlassCapsule(tint: subscriptionManager.isPro ? .accentColor.opacity(0.20) : nil, interactive: true)
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
         }
         .padding(22)

@@ -530,7 +530,9 @@ struct RideStatsView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                ProFeatureBadge()
+                if ProAccessRules.isPaywallEnabled {
+                    ProFeatureBadge()
+                }
             }
             .padding(.horizontal, 4)
 

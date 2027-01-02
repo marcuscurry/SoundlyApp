@@ -388,3 +388,98 @@ struct FeedbackSubmissionPayload: Equatable, Sendable {
         return fields
     }
 }
+
+/// An in-app message sent from the Soundly developer to a specific signed-in user
+/// via Firestore (`users/{uid}/messages/{messageId}`).
+nonisolated struct DeveloperReplyMessage: Identifiable, Equatable, Sendable {
+    static let defaultSenderLabel = "From Marcus · Soundly"
+
+    let id: String
+    let title: String
+    let body: String
+    let badge: String?
+    let senderLabel: String
+    let quotedFeedback: String?
+    let minBuildNumber: Int?
+    let createdAt: Date
+    let readAt: Date?
+
+    /// Parses a Firestore document dictionary from `users/{uid}/messages/{id}`.
+    static func from(id: String, firestoreData data: [String: Any]) -> DeveloperReplyMessage? {
+        guard let rawTitle = data["title"] as? String,
+              let rawBody = data["body"] as? String else {
+            return nil
+        }
+        let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = rawBody.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, !body.isEmpty else { return nil }
+
+        let badge = (data["badge"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedBadge = (badge?.isEmpty == false) ? badge : nil
+
+        let rawSender = (data["senderLabel"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let senderLabel = (rawSender?.isEmpty == false) ? rawSender! : defaultSenderLabel
+
+        let rawQuote = (data["quotedFeedback"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let quotedFeedback = (rawQuote?.isEmpty == false) ? rawQuote : nil
+
+        let minBuildNumber: Int? = {
+            if let intVal = data["minBuildNumber"] as? Int {
+                return intVal
+            }
+            if let numVal = data["minBuildNumber"] as? NSNumber {
+                return numVal.intValue
+            }
+            return nil
+        }()
+
+        let createdAt = Self.extractDate(from: data["createdAt"]) ?? Date.distantPast
+        let readAt = Self.extractDate(from: data["readAt"])
+
+        return DeveloperReplyMessage(
+            id: id,
+            title: title,
+            body: body,
+            badge: resolvedBadge,
+            senderLabel: senderLabel,
+            quotedFeedback: quotedFeedback,
+            minBuildNumber: minBuildNumber,
+            createdAt: createdAt,
+            readAt: readAt
+        )
+    }
+
+    /// Returns `true` when this reply is unread both remotely and locally, and matches the running build floor.
+    func isEligibleToDisplay(currentBuildNumber: Int, locallyReadIDs: Set<String>) -> Bool {
+        guard readAt == nil else { return false }
+        guard !locallyReadIDs.contains(id) else { return false }
+        if let minBuildNumber, currentBuildNumber < minBuildNumber {
+            return false
+        }
+        return true
+    }
+
+    /// Numeric build number read from `CFBundleVersion` (defaults to `0` if non-numeric).
+    static var currentAppBuildNumber: Int {
+        let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+        return Int(raw.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+    }
+
+    private static func extractDate(from value: Any?) -> Date? {
+        if let date = value as? Date {
+            return date
+        }
+        // Avoid importing FirebaseFirestore in pure model layer by checking `dateValue()` selector dynamically.
+        if let obj = value as? NSObject {
+            let selector = NSSelectorFromString("dateValue")
+            if obj.responds(to: selector),
+               let result = obj.perform(selector)?.takeUnretainedValue() as? Date {
+                return result
+            }
+        }
+        return nil
+    }
+}

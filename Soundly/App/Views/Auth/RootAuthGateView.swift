@@ -52,7 +52,7 @@ struct RootAuthGateView: View {
             AuthGateView(isPresentedModally: true)
         }
         .onChange(of: subscriptionManager.isPro) { wasPro, isNowPro in
-            guard authManager.hasActiveSession else { return }
+            guard ProAccessRules.isPaywallEnabled, authManager.hasActiveSession else { return }
             if isNowPro && !tipStore.hasSeenProWelcomeSheet {
                 let isModalSheetBusy =
                     subscriptionManager.presentedPaywallTrigger != nil ||
@@ -74,6 +74,7 @@ struct RootAuthGateView: View {
             }
         }
         .onChange(of: subscriptionManager.presentedPaywallTrigger) { _, newTrigger in
+            guard ProAccessRules.isPaywallEnabled else { return }
             if newTrigger == nil &&
                 !subscriptionManager.isPresentingOfferCodeRedemption &&
                 deferredProWelcomeAfterPaywall &&
@@ -89,6 +90,7 @@ struct RootAuthGateView: View {
             }
         }
         .onChange(of: subscriptionManager.isPresentingOfferCodeRedemption) { _, isPresenting in
+            guard ProAccessRules.isPaywallEnabled else { return }
             if !isPresenting &&
                 subscriptionManager.presentedPaywallTrigger == nil &&
                 deferredProWelcomeAfterPaywall &&
@@ -135,7 +137,9 @@ struct RootAuthGateView: View {
 
             if let user = authManager.currentUser {
                 await profileSync.bootstrapAndListen(for: user)
+                FeedbackService.shared.startListeningForDeveloperReplies(uid: user.uid)
             } else {
+                FeedbackService.shared.stopListeningForDeveloperReplies()
                 if scopeUID == nil {
                     TripWatchStore.shared.cancelActiveWatch(clearPendingFeedback: true)
                     FeedbackService.shared.dismissCaptureBanner()
@@ -150,10 +154,32 @@ struct RootAuthGateView: View {
     private func activeRiderRootView(scopeID: String) -> some View {
         @Bindable var bindableSub = subscriptionManager
         @Bindable var bindableTips = tipStore
+        let feedbackService = FeedbackService.shared
+        let developerReplyBinding = Binding<DeveloperReplyMessage?>(
+            get: {
+                isLaunchOverlayVisible ? nil : feedbackService.activeDeveloperReply
+            },
+            set: { newValue in
+                if newValue == nil, let current = feedbackService.activeDeveloperReply {
+                    feedbackService.dismissDeveloperReply(current)
+                }
+            }
+        )
 
         ContentView()
             .id(scopeID)
             .transition(.opacity)
+            .sheet(item: developerReplyBinding) { reply in
+                DeveloperReplySheetView(
+                    message: reply,
+                    onDismiss: {
+                        feedbackService.dismissDeveloperReply(reply)
+                    },
+                    onFollowUp: {
+                        feedbackService.dismissDeveloperReply(reply, openFollowUp: true)
+                    }
+                )
+            }
             .sheet(item: $bindableSub.presentedPaywallTrigger) { trigger in
                 SoundlyProPaywallView(trigger: trigger)
             }

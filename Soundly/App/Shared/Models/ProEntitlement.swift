@@ -274,16 +274,25 @@ enum TrialDurationUnit: String, Sendable {
 }
 
 enum ProAccessRules {
+    /// Master switch for Soundly Pro monetization and paywall UI.
+    /// When `false`, every feature is unlocked for all riders and all paywall, upgrade,
+    /// Pro badge, and billing/purchase surfaces are hidden until further notice.
+    /// Flip to `true` (and set `isPublicBetaProUnlocked = false`) to re-enable StoreKit monetization.
+    nonisolated static let isPaywallEnabled = false
+
     /// Set to `true` for public TestFlight beta builds to unlock all Soundly Pro features
     /// for every beta tester without requiring StoreKit Sandbox sign-in.
     /// IMPORTANT: Flip back to `false` before archiving the App Store Release build so
     /// App Store Review and production users see the StoreKit paywall normally.
     nonisolated static let isPublicBetaProUnlocked = true
 
-    /// Effective public-beta Pro unlock state. Automatically disabled while running XCTest
+    /// Effective public-beta / paywall-disabled Pro unlock state. Automatically disabled while running XCTest
     /// so unit and StoreKit tests continue verifying Free vs. Pro gating deterministically.
     nonisolated static var isPublicBetaProActive: Bool {
-        isPublicBetaProActive(isRunningTests: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil)
+        isPublicBetaProActive(
+            flagEnabled: !isPaywallEnabled || isPublicBetaProUnlocked,
+            isRunningTests: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        )
     }
 
     nonisolated static func isPublicBetaProActive(

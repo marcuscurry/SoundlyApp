@@ -200,10 +200,12 @@ struct SettingsTabView: View {
             VStack(alignment: .leading, spacing: 16) {
                 commuterPassHeroCard
 
-                if let statusMessage = subscriptionManager.statusMessage {
-                    settingsFeedbackBanner(message: statusMessage, systemImage: "checkmark.circle.fill", tint: .green)
-                } else if let errorMessage = subscriptionManager.errorMessage {
-                    settingsFeedbackBanner(message: errorMessage, systemImage: "exclamationmark.triangle.fill", tint: .orange)
+                if ProAccessRules.isPaywallEnabled {
+                    if let statusMessage = subscriptionManager.statusMessage {
+                        settingsFeedbackBanner(message: statusMessage, systemImage: "checkmark.circle.fill", tint: .green)
+                    } else if let errorMessage = subscriptionManager.errorMessage {
+                        settingsFeedbackBanner(message: errorMessage, systemImage: "exclamationmark.triangle.fill", tint: .orange)
+                    }
                 }
 
                 customizationNavigationCard
@@ -214,7 +216,7 @@ struct SettingsTabView: View {
                         message: "Touch & hold your iPhone Home Screen wallpaper → tap Edit → Add Widget → Soundly for live dual-track Link radar.",
                         systemImage: "square.grid.2x2.fill",
                         tint: Color(red: 0.14, green: 0.62, blue: 0.42),
-                        badgeText: "PRO",
+                        badgeText: ProAccessRules.isPaywallEnabled ? "PRO" : nil,
                         pointerEdge: .top,
                         pointerAlignment: .center,
                         onDismiss: {
@@ -328,6 +330,7 @@ struct SettingsTabView: View {
                 .buttonStyle(.plain)
 
                 // Embedded Frosted Membership Pass Bar
+                if ProAccessRules.isPaywallEnabled {
                 Button {
                     HapticFeedback.playImpact(style: .light)
                     subscriptionManager.presentPaywall(trigger: .settingsBanner)
@@ -398,6 +401,7 @@ struct SettingsTabView: View {
                     .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                }
             }
             .padding(18)
         }
@@ -643,7 +647,7 @@ struct SettingsTabView: View {
                     Text("About & Legal")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text("Purchases, Privacy, Terms & Support")
+                    Text(ProAccessRules.isPaywallEnabled ? "Purchases, Privacy, Terms & Support" : "Privacy, Terms & Support")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -996,7 +1000,7 @@ struct CustomizationSettingsView: View {
                             message: "Touch & hold your iPhone Home Screen wallpaper → tap Edit → Add Widget → Soundly for live dual-track Link radar.",
                             systemImage: "square.grid.2x2.fill",
                             tint: Color(red: 0.14, green: 0.62, blue: 0.42),
-                            badgeText: "PRO",
+                            badgeText: ProAccessRules.isPaywallEnabled ? "PRO" : nil,
                             pointerEdge: .top,
                             pointerAlignment: .center,
                             onDismiss: {
@@ -1396,6 +1400,7 @@ struct AboutAndLegalSettingsView: View {
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 22) {
+                if ProAccessRules.isPaywallEnabled {
                 if let statusMessage = subscriptionManager.statusMessage {
                     aboutFeedbackBanner(message: statusMessage, systemImage: "checkmark.circle.fill", tint: .green)
                 } else if let errorMessage = subscriptionManager.errorMessage {
@@ -1483,6 +1488,7 @@ struct AboutAndLegalSettingsView: View {
                         .buttonStyle(.plain)
                     }
                     .SettingsGlassSurface(cornerRadius: 24)
+                }
                 }
 
                 // 2. Legal & Support
@@ -1667,7 +1673,7 @@ struct AboutAndLegalSettingsView: View {
                         }
                         .buttonStyle(.plain)
 
-                        if subscriptionManager.isPro {
+                        if ProAccessRules.isPaywallEnabled && subscriptionManager.isPro {
                             Divider().padding(.leading, 60)
 
                             Button {

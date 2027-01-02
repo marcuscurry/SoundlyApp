@@ -1,3 +1,4 @@
+import CoreLocation
 import SwiftUI
 import UIKit
 
@@ -22,9 +23,14 @@ struct SavedRoutesTabView: View {
     let savedRouteEstimates: [String: SavedRouteEstimate]
     let savedRouteErrors: [String: String]
     let isLoadingSavedRouteEstimates: Bool
+    let userLocation: CLLocation?
+    let isLocationAuthorized: Bool
+    let onRequestLocation: () -> Void
 
     let onSave: (SavedRoute) -> Void
     let onDeleteRoute: (String) -> Void
+    let onTogglePinRoute: (String) -> Void
+    let onCommitRouteOrder: ([String]) -> Void
     let onRefresh: () async -> Void
 
     @State private var editorDestination: EditorDestination?
@@ -56,6 +62,9 @@ struct SavedRoutesTabView: View {
             estimates: savedRouteEstimates,
             errors: savedRouteErrors,
             isLoadingEstimates: isLoadingSavedRouteEstimates,
+            userLocation: userLocation,
+            isLocationAuthorized: isLocationAuthorized,
+            onRequestLocation: onRequestLocation,
             displaySymbol: { route in
                 ProAccessRules.effectiveRouteSymbol(route.symbol, isPro: subscriptionManager.isPro)
             },
@@ -69,6 +78,8 @@ struct SavedRoutesTabView: View {
                 editorDestination = .add
             },
             onDeleteRoute: onDeleteRoute,
+            onTogglePinRoute: onTogglePinRoute,
+            onCommitRouteOrder: onCommitRouteOrder,
             onPresentPaywall: {
                 subscriptionManager.presentPaywall(trigger: .savedRoutesLimit)
             },
@@ -108,6 +119,7 @@ struct SavedRouteCard: View {
     let errorMessage: String?
     let isLoading: Bool
     var isSelectedHighlight: Bool = false
+    var isNearestBadgeVisible: Bool = false
     let onTapCard: () -> Void
     let onEdit: () -> Void
     let onSwapDirection: () -> Void
@@ -171,6 +183,27 @@ struct SavedRouteCard: View {
 
                         Button(action: onTapCard) {
                             HStack(spacing: 6) {
+                                if isNearestBadgeVisible {
+                                    HStack(spacing: 2.5) {
+                                        Image(systemName: "location.fill")
+                                            .font(.system(size: 8.5, weight: .bold))
+                                        Text("Near")
+                                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                    }
+                                    .foregroundStyle(.tint)
+                                    .padding(.horizontal, 5.5)
+                                    .padding(.vertical, 2)
+                                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                    .accessibilityLabel("Nearest station")
+                                }
+
+                                if route.isPinned {
+                                    Image(systemName: "pin.fill")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .foregroundStyle(.orange)
+                                        .accessibilityLabel("Pinned")
+                                }
+
                                 SavedRouteLineRoundel(route: route)
 
                                 if displaySymbol != .default {
@@ -530,6 +563,7 @@ private struct SavedRouteEditorView: View {
     var onDelete: (() -> Void)? = nil
 
     private let routeID: String?
+    private let initialIsPinned: Bool
 
     @State private var routeName = ""
     @State private var selectedSymbol: SavedRouteSymbol = .default
@@ -558,6 +592,7 @@ private struct SavedRouteEditorView: View {
         onDelete: (() -> Void)? = nil
     ) {
         self.routeID = route?.id
+        self.initialIsPinned = route?.isPinned ?? false
         self.onSave = onSave
         self.onDelete = onDelete
 
@@ -573,28 +608,33 @@ private struct SavedRouteEditorView: View {
         }
     }
 
-    private var stations: [TransitStationPair] {
-        TransitStation.stationPairs(for: transitMethod)
-    }
-
-    private var destinationStations: [TransitStationPair] {
-        stations.filter { $0.id != originStationID }
-    }
-
     private var originStation: TransitStationPair? {
-        stations.first { $0.id == originStationID }
+        TransitStation.stationPair(id: originStationID)
     }
 
     private var destinationStation: TransitStationPair? {
-        stations.first { $0.id == destinationStationID }
+        TransitStation.stationPair(id: destinationStationID)
+    }
+
+    private var resolvedTransitMethod: TransitMethod {
+        if let inferred = SavedRoute.inferredTransitMethod(origin: originStation, destination: destinationStation) {
+            return inferred
+        }
+        if let origin = originStation {
+            return origin.isOnLine2 && !origin.isOnLine1 ? .line2 : .line1
+        }
+        return transitMethod == .line2 ? .line2 : .line1
     }
 
     private var canSave: Bool {
-        originStation != nil && destinationStation != nil && originStationID != destinationStationID
+        SavedRoute.inferredTransitMethod(origin: originStation, destination: destinationStation) != nil
     }
 
     private var routeLineColor: Color {
-        switch transitMethod {
+        if previewRoute?.isSharedCorridor == true {
+            return Color.accentColor
+        }
+        switch resolvedTransitMethod {
         case .line1:
             return Color(red: 0.18, green: 0.58, blue: 0.16)
         case .line2:
@@ -602,21 +642,6 @@ private struct SavedRouteEditorView: View {
         case .allRail:
             return Color.accentColor
         }
-    }
-
-    private var linePickerItems: [SlidingLiquidGlassPicker<TransitMethod>.Item] {
-        [
-            .init(
-                title: TransitMethod.line1.rawValue,
-                value: .line1,
-                tint: Color(red: 0.18, green: 0.62, blue: 0.16).opacity(0.28)
-            ),
-            .init(
-                title: TransitMethod.line2.rawValue,
-                value: .line2,
-                tint: Color(red: 0.0, green: 0.56, blue: 0.84).opacity(0.28)
-            ),
-        ]
     }
 
     private var effectiveDisplaySymbol: SavedRouteSymbol {
@@ -627,8 +652,6 @@ private struct SavedRouteEditorView: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 22) {
                 routePreviewHeroCard
-
-                lineSection
 
                 stationsSection
 
@@ -674,7 +697,6 @@ private struct SavedRouteEditorView: View {
         .sheet(item: $activeStationPickerRole) { role in
             RouteStationSelectionSheet(
                 title: role == .origin ? "Origin Station" : "Destination Station",
-                transitMethod: $transitMethod,
                 selectedStationID: role == .origin ? originStationID : destinationStationID,
                 excludedStationID: role == .destination ? originStationID : nil,
                 excludedStationName: role == .destination ? originStation?.name : nil
@@ -682,16 +704,12 @@ private struct SavedRouteEditorView: View {
                 switch role {
                 case .origin:
                     originStationID = chosenStation.id
+                    reconcileStopsAfterSelectingOrigin(chosenStation)
                 case .destination:
                     destinationStationID = chosenStation.id
+                    reconcileStopsAfterSelectingDestination(chosenStation)
                 }
             }
-        }
-        .onChange(of: transitMethod) {
-            reconcileStationsAfterLineChange()
-        }
-        .onChange(of: originStationID) {
-            ensureDestinationDiffersFromOrigin()
         }
     }
 
@@ -722,7 +740,7 @@ private struct SavedRouteEditorView: View {
                                 .padding(.vertical, 3)
                                 .background(Color(red: 0.0, green: 0.52, blue: 0.78), in: Capsule())
                         } else {
-                            Text(transitMethod.rawValue)
+                            Text(resolvedTransitMethod.rawValue)
                                 .font(.caption2.weight(.bold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 8)
@@ -798,31 +816,6 @@ private struct SavedRouteEditorView: View {
             ),
             in: RoundedRectangle(cornerRadius: 28, style: .continuous)
         )
-    }
-
-    private var lineSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            editorSectionHeader("Transit Line")
-
-            VStack(alignment: .leading, spacing: 12) {
-                SlidingLiquidGlassPicker(
-                    items: linePickerItems,
-                    selection: $transitMethod,
-                    height: 38
-                )
-
-                Text(
-                    transitMethod == .line2
-                        ? "Includes shared stations from Lynnwood to Int'l District/Chinatown plus Eastside stops to Downtown Redmond."
-                        : "Runs between Lynnwood City Center, Downtown Seattle, SeaTac/Airport, and Federal Way."
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 2)
-            }
-            .padding(16)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        }
     }
 
     private var stationsSection: some View {
@@ -1087,26 +1080,38 @@ private struct SavedRouteEditorView: View {
             id: routeID ?? UUID().uuidString,
             name: routeName,
             symbol: savedSymbol,
-            transitMethod: transitMethod,
+            transitMethod: resolvedTransitMethod,
             originStationID: originStationID,
-            destinationStationID: destinationStationID
+            destinationStationID: destinationStationID,
+            isPinned: initialIsPinned
         )
     }
 
-    /// Preserves shared 1 & 2 Line stations when switching lines instead of resetting both stops.
-    private func reconcileStationsAfterLineChange() {
-        let nextStations = stations
-        let validIDs = Set(nextStations.map(\.id))
-
-        if !validIDs.contains(originStationID) {
-            originStationID = nextStations.first(where: { $0.id != destinationStationID })?.id
-                ?? nextStations.first?.id
-                ?? ""
+    /// Keeps destination compatible on the same Link line after the user picks a new origin stop.
+    private func reconcileStopsAfterSelectingOrigin(_ chosenOrigin: TransitStationPair) {
+        if let inferred = SavedRoute.inferredTransitMethod(origin: chosenOrigin, destination: destinationStation) {
+            transitMethod = inferred
+            return
         }
+        let targetMethod: TransitMethod = (chosenOrigin.isOnLine2 && !chosenOrigin.isOnLine1) ? .line2 : .line1
+        transitMethod = targetMethod
+        let compatibleStops = TransitStation.stationPairs(for: targetMethod).filter { $0.id != chosenOrigin.id }
+        if let fallback = compatibleStops.first(where: { $0.id == "Westlake Station" }) ?? compatibleStops.first {
+            destinationStationID = fallback.id
+        }
+    }
 
-        if !validIDs.contains(destinationStationID) || destinationStationID == originStationID {
-            destinationStationID = nextStations.first(where: { $0.id != originStationID })?.id
-                ?? originStationID
+    /// Keeps origin compatible on the same Link line if the user picks a destination on the other branch first.
+    private func reconcileStopsAfterSelectingDestination(_ chosenDestination: TransitStationPair) {
+        if let inferred = SavedRoute.inferredTransitMethod(origin: originStation, destination: chosenDestination) {
+            transitMethod = inferred
+            return
+        }
+        let targetMethod: TransitMethod = (chosenDestination.isOnLine2 && !chosenDestination.isOnLine1) ? .line2 : .line1
+        transitMethod = targetMethod
+        let compatibleStops = TransitStation.stationPairs(for: targetMethod).filter { $0.id != chosenDestination.id }
+        if let fallback = compatibleStops.first(where: { $0.id == "Westlake Station" }) ?? compatibleStops.first {
+            originStationID = fallback.id
         }
     }
 
@@ -1116,13 +1121,6 @@ private struct SavedRouteEditorView: View {
         let previousOrigin = originStationID
         originStationID = destinationStationID
         destinationStationID = previousOrigin
-    }
-
-    private func ensureDestinationDiffersFromOrigin() {
-        guard originStationID == destinationStationID || !destinationStations.contains(where: { $0.id == destinationStationID }) else {
-            return
-        }
-        destinationStationID = destinationStations.first?.id ?? originStationID
     }
 
     private func enforceNameLimit() {
@@ -1172,16 +1170,16 @@ private struct RouteStationSelectionSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let title: String
-    @Binding var transitMethod: TransitMethod
     let selectedStationID: String
     let excludedStationID: String?
     let excludedStationName: String?
     let onSelect: (TransitStationPair) -> Void
 
+    @State private var filterMethod: TransitMethod = .allRail
     @State private var searchText = ""
 
     private var stations: [TransitStationPair] {
-        let all = TransitStation.stationPairs(for: transitMethod)
+        let all = TransitStation.stationPairs(for: filterMethod)
         if let excludedStationID {
             return all.filter { $0.id != excludedStationID }
         }
@@ -1196,6 +1194,7 @@ private struct RouteStationSelectionSheet: View {
 
     private var linePickerItems: [SlidingLiquidGlassPicker<TransitMethod>.Item] {
         [
+            .init(title: "All", value: .allRail),
             .init(
                 title: TransitMethod.line1.rawValue,
                 value: .line1,
@@ -1209,8 +1208,8 @@ private struct RouteStationSelectionSheet: View {
         ]
     }
 
-    private var routeLineColor: Color {
-        switch transitMethod {
+    private var filterTintColor: Color {
+        switch filterMethod {
         case .line1:
             return Color(red: 0.18, green: 0.58, blue: 0.16)
         case .line2:
@@ -1220,22 +1219,55 @@ private struct RouteStationSelectionSheet: View {
         }
     }
 
+    private var filterBadgeTitle: String {
+        filterMethod == .allRail ? "All Stations" : filterMethod.rawValue
+    }
+
+    private var searchPrompt: String {
+        filterMethod == .allRail ? "Search all Link stations" : "Search \(filterMethod.rawValue) stations"
+    }
+
+    private func stationSubtitle(for station: TransitStationPair) -> String {
+        if filterMethod != .allRail {
+            return "\(filterMethod.primaryDirectionTitle) · \(filterMethod.secondaryDirectionTitle)"
+        }
+        if station.isOnLine1 && station.isOnLine2 {
+            return "\(TransitMethod.allRail.primaryDirectionTitle) · \(TransitMethod.allRail.secondaryDirectionTitle)"
+        }
+        if station.isOnLine2 {
+            return "\(TransitMethod.line2.primaryDirectionTitle) · \(TransitMethod.line2.secondaryDirectionTitle)"
+        }
+        return "\(TransitMethod.line1.primaryDirectionTitle) · \(TransitMethod.line1.secondaryDirectionTitle)"
+    }
+
+    private func stationAccentColor(for station: TransitStationPair) -> Color {
+        if filterMethod != .allRail {
+            return filterTintColor
+        }
+        if station.isOnLine1 && station.isOnLine2 {
+            return Color.accentColor
+        }
+        return station.isOnLine2
+            ? Color(red: 0.0, green: 0.52, blue: 0.78)
+            : Color(red: 0.18, green: 0.58, blue: 0.16)
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 14) {
                     SlidingLiquidGlassPicker(
                         items: linePickerItems,
-                        selection: $transitMethod
+                        selection: $filterMethod
                     )
 
                     HStack(spacing: 8) {
-                        Text(transitMethod.rawValue)
+                        Text(filterBadgeTitle)
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(routeLineColor, in: Capsule())
+                            .background(filterTintColor, in: Capsule())
 
                         Text("\(filteredStations.count) \(filteredStations.count == 1 ? "station" : "stations")")
                             .font(.caption.weight(.medium))
@@ -1260,7 +1292,7 @@ private struct RouteStationSelectionSheet: View {
                                 .foregroundStyle(.secondary)
                             Text("No matching stations")
                                 .font(.headline)
-                            Text("Try searching for another \(transitMethod.rawValue) stop.")
+                            Text("Try searching for another Link stop.")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -1271,6 +1303,7 @@ private struct RouteStationSelectionSheet: View {
                         VStack(spacing: 0) {
                             ForEach(Array(filteredStations.enumerated()), id: \.element.id) { index, station in
                                 let isSelected = station.id == selectedStationID
+                                let accentColor = stationAccentColor(for: station)
                                 Button {
                                     HapticFeedback.playImpact(style: .light)
                                     onSelect(station)
@@ -1279,11 +1312,11 @@ private struct RouteStationSelectionSheet: View {
                                     HStack(spacing: 14) {
                                         ZStack {
                                             Circle()
-                                                .fill((isSelected ? routeLineColor : Color.secondary).opacity(0.14))
+                                                .fill((isSelected ? accentColor : Color.secondary).opacity(0.14))
                                                 .frame(width: 32, height: 32)
                                             Image(systemName: "tram.fill")
                                                 .font(.caption.weight(.semibold))
-                                                .foregroundStyle(isSelected ? routeLineColor : .secondary)
+                                                .foregroundStyle(isSelected ? accentColor : .secondary)
                                         }
 
                                         VStack(alignment: .leading, spacing: 3) {
@@ -1295,10 +1328,17 @@ private struct RouteStationSelectionSheet: View {
 
                                                 if station.isOnLine1 && station.isOnLine2 {
                                                     SharedLinesBadge()
+                                                } else if filterMethod == .allRail {
+                                                    Text(station.isOnLine2 ? "2 Line" : "1 Line")
+                                                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                                                        .foregroundStyle(accentColor)
+                                                        .padding(.horizontal, 6.5)
+                                                        .padding(.vertical, 2)
+                                                        .background(accentColor.opacity(0.14), in: Capsule())
                                                 }
                                             }
 
-                                            Text("\(transitMethod.primaryDirectionTitle) · \(transitMethod.secondaryDirectionTitle)")
+                                            Text(stationSubtitle(for: station))
                                                 .font(.caption)
                                                 .foregroundStyle(.secondary)
                                                 .lineLimit(1)
@@ -1309,7 +1349,7 @@ private struct RouteStationSelectionSheet: View {
                                         if isSelected {
                                             Image(systemName: "checkmark.circle.fill")
                                                 .font(.title3)
-                                                .foregroundStyle(routeLineColor)
+                                                .foregroundStyle(accentColor)
                                         }
                                     }
                                     .padding(.horizontal, 16)
@@ -1331,7 +1371,7 @@ private struct RouteStationSelectionSheet: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search \(transitMethod.rawValue) stations")
+            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: searchPrompt)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {

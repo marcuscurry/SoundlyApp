@@ -41,6 +41,20 @@ rules_version = '2';
 //   - createdAt: timestamp (required, recent on create, immutable on update)
 //   - updatedAt: timestamp (required, recent on create and update)
 //
+// Subcollection: users/{userId}/messages
+// Document ID: {messageId} (admin/developer-created out-of-band via Firebase Console / Admin SDK / CLI; client create forbidden)
+// Access: owner-only get/list/delete; owner-only one-shot update restricted exclusively to setting `readAt`
+// Required Fields (admin-written, immutable by client):
+//   - title: string (required) - Headline for the developer-to-user in-app message
+//   - body: string (required) - Body text of the developer reply
+//   - createdAt: timestamp (required) - Timestamp when the developer created the message
+// Optional Fields (admin-written, immutable by client unless noted):
+//   - badge: string (optional) - Short badge/tag label displayed on the message
+//   - senderLabel: string (optional) - Display label for the sender (e.g., developer/team name)
+//   - quotedFeedback: string (optional) - Excerpt of the user's original feedback being replied to
+//   - minBuildNumber: int | string (optional) - Minimum app build number required before displaying the message
+//   - readAt: timestamp | null (optional; absent or null while unread; owner may set ONCE to a recent timestamp within 5 minutes, immutable once set)
+//
 // Collection: feedback
 // Document ID: {feedbackId} (auto-generated ID; write-only client inbox: create-only, no client read/list/update/delete)
 // Required Top-Level Fields:
@@ -272,6 +286,14 @@ service cloud.firestore {
         isRecent(data.updatedAt);
     }
 
+    function isValidUserMessageReadUpdate(newData, existingData) {
+      return newData.diff(existingData).affectedKeys().hasOnly(['readAt']) &&
+        (!('readAt' in existingData) || existingData.readAt == null) &&
+        ('readAt' in newData) &&
+        newData.readAt is timestamp &&
+        isRecent(newData.readAt);
+    }
+
     function requiredFeedbackFields() {
       return [
         'uid',
@@ -438,6 +460,16 @@ service cloud.firestore {
         isValidUserAvatar(request.resource.data, userId);
 
       allow delete: if isOwner(userId) && (resource == null || isDocOwner());
+    }
+
+    match /users/{userId}/messages/{messageId} {
+      allow get, list: if isOwner(userId);
+      allow create: if false;
+
+      allow update: if isOwner(userId) &&
+        isValidUserMessageReadUpdate(request.resource.data, resource.data);
+
+      allow delete: if isOwner(userId);
     }
 
     match /feedback/{feedbackId} {

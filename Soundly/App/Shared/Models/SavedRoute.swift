@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 
 // A model is a type that represents app data.
@@ -26,6 +27,13 @@ nonisolated struct SavedRoute: Identifiable, Codable, Hashable, Sendable {
     var originStationID: String
     var destinationStationID: String
 
+    // Pinned routes stay grouped at the top of both List and Map/Carousel views.
+    var isPinned: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, symbol, transitMethod, originStationID, destinationStationID, isPinned
+    }
+
     // Initializers create a valid SavedRoute from individual pieces of data.
     init(
         id: String = UUID().uuidString,
@@ -33,7 +41,8 @@ nonisolated struct SavedRoute: Identifiable, Codable, Hashable, Sendable {
         symbol: SavedRouteSymbol? = .default,
         transitMethod: TransitMethod,
         originStationID: String,
-        destinationStationID: String
+        destinationStationID: String,
+        isPinned: Bool = false
     ) {
         self.id = id
         // Normalize once at creation so stored names are already trimmed and length-limited.
@@ -42,6 +51,18 @@ nonisolated struct SavedRoute: Identifiable, Codable, Hashable, Sendable {
         self.transitMethod = transitMethod
         self.originStationID = originStationID
         self.destinationStationID = destinationStationID
+        self.isPinned = isPinned
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decodeIfPresent(String.self, forKey: .name)
+        symbol = try container.decodeIfPresent(SavedRouteSymbol.self, forKey: .symbol)
+        transitMethod = try container.decode(TransitMethod.self, forKey: .transitMethod)
+        originStationID = try container.decode(String.self, forKey: .originStationID)
+        destinationStationID = try container.decode(String.self, forKey: .destinationStationID)
+        isPinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
     }
 
     var title: String {
@@ -102,6 +123,27 @@ nonisolated struct SavedRoute: Identifiable, Codable, Hashable, Sendable {
         "\(id)|\(transitMethod.rawValue)|\(originStationID)|\(destinationStationID)"
     }
 
+    /// Infers the Link line for a direct trip between `origin` and `destination`.
+    /// Returns `.line1` for 1-Line or shared-corridor trips (where `effectiveArrivalMethod` is `.allRail`),
+    /// `.line2` for 2-Line-only trips, and `nil` when the stops do not share a direct Link line.
+    static func inferredTransitMethod(
+        origin: TransitStationPair?,
+        destination: TransitStationPair?
+    ) -> TransitMethod? {
+        guard let origin, let destination, origin.id != destination.id else {
+            return nil
+        }
+        let bothLine1 = origin.isOnLine1 && destination.isOnLine1
+        let bothLine2 = origin.isOnLine2 && destination.isOnLine2
+        if bothLine1 {
+            return .line1
+        }
+        if bothLine2 {
+            return .line2
+        }
+        return nil
+    }
+
     /// Returns a copy of this route with origin and destination stations swapped.
     func reversedDirection() -> SavedRoute {
         SavedRoute(
@@ -110,8 +152,106 @@ nonisolated struct SavedRoute: Identifiable, Codable, Hashable, Sendable {
             symbol: symbol,
             transitMethod: transitMethod,
             originStationID: destinationStationID,
-            destinationStationID: originStationID
+            destinationStationID: originStationID,
+            isPinned: isPinned
         )
+    }
+
+    /// Keeps pinned routes grouped at the top while preserving relative order inside each group.
+    static func normalizedPinOrder(_ routes: [SavedRoute]) -> [SavedRoute] {
+        let pinned = routes.filter(\.isPinned)
+        let unpinned = routes.filter { !$0.isPinned }
+        return pinned + unpinned
+    }
+
+    /// Toggles `isPinned` for the matching route: pinning places it at the top of the pinned group,
+    /// while unpinning places it at the top of the unpinned group directly below any remaining pinned routes.
+    static func togglingPin(routeID: String, in routes: [SavedRoute]) -> [SavedRoute] {
+        guard let index = routes.firstIndex(where: { $0.id == routeID }) else {
+            return routes
+        }
+        var updated = routes
+        var target = updated.remove(at: index)
+        target.isPinned.toggle()
+
+        var pinned = updated.filter(\.isPinned)
+        var unpinned = updated.filter { !$0.isPinned }
+        if target.isPinned {
+            pinned.insert(target, at: 0)
+        } else {
+            unpinned.insert(target, at: 0)
+        }
+        return pinned + unpinned
+    }
+
+    /// Reorders `movingID` toward `targetID`, clamping within the route's own pinned/unpinned section
+    /// so pinned routes always remain grouped above unpinned routes.
+    static func reordering(movingID: String, over targetID: String, in routes: [SavedRoute]) -> [SavedRoute] {
+        guard movingID != targetID,
+              let fromIndex = routes.firstIndex(where: { $0.id == movingID }),
+              let rawToIndex = routes.firstIndex(where: { $0.id == targetID }) else {
+            return routes
+        }
+        var updated = routes
+        let moving = updated[fromIndex]
+        let pinnedCount = updated.filter(\.isPinned).count
+        let clampedToIndex: Int
+        if moving.isPinned {
+            clampedToIndex = min(rawToIndex, max(0, pinnedCount - 1))
+        } else {
+            clampedToIndex = max(rawToIndex, pinnedCount)
+        }
+        guard fromIndex != clampedToIndex else { return routes }
+        let removed = updated.remove(at: fromIndex)
+        updated.insert(removed, at: clampedToIndex)
+        return updated
+    }
+
+    /// Applies an explicit display order of active route IDs onto `routes` while preserving any
+    /// trailing/locked routes not in `orderedActiveIDs` and maintaining pinned-first grouping.
+    static func applyingActiveOrder(_ orderedActiveIDs: [String], to routes: [SavedRoute]) -> [SavedRoute] {
+        let lookup = Dictionary(uniqueKeysWithValues: routes.map { ($0.id, $0) })
+        var ordered: [SavedRoute] = []
+        var seen = Set<String>()
+        for id in orderedActiveIDs {
+            if let route = lookup[id], seen.insert(id).inserted {
+                ordered.append(route)
+            }
+        }
+        for route in routes where !seen.contains(route.id) {
+            ordered.append(route)
+        }
+        return normalizedPinOrder(ordered)
+    }
+
+    /// Returns the origin station ID among `routes` that is closest to `location`, if any.
+    static func nearestOriginStationID(in routes: [SavedRoute], to location: CLLocation?) -> String? {
+        guard let location else { return nil }
+        var bestID: String?
+        var bestDistance = CLLocationDistance.greatestFiniteMagnitude
+        for route in routes {
+            guard let origin = route.originStation else { continue }
+            let d = origin.distance(from: location)
+            if d < bestDistance {
+                bestDistance = d
+                bestID = origin.id
+            }
+        }
+        return bestID
+    }
+
+    /// Dynamically sorts routes by proximity of each route's origin station to `location`,
+    /// preserving the existing relative order as a tie-breaker when routes share the same origin station.
+    static func sortedByNearestOrigin(_ routes: [SavedRoute], to location: CLLocation?) -> [SavedRoute] {
+        guard let location, routes.count > 1 else { return routes }
+        return routes.enumerated().sorted { lhs, rhs in
+            let leftDist = lhs.element.originStation?.distance(from: location) ?? .greatestFiniteMagnitude
+            let rightDist = rhs.element.originStation?.distance(from: location) ?? .greatestFiniteMagnitude
+            if abs(leftDist - rightDist) > 1.0 {
+                return leftDist < rightDist
+            }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
     }
 
     /// Turns the AppStorage string back into route models.
@@ -445,5 +585,149 @@ struct SavedRouteEstimate: Hashable {
     /// Explains the total estimate in terms of wait and ride components.
     var detailText: String {
         "\(waitMinutes) min wait + \(rideMinutes) min ride"
+    }
+}
+
+/// Pure, animation-lag-free slot geometry and midpoint-crossing math for interactive Saved Route reordering.
+enum SavedRouteReorderGeometry {
+    /// Returns the resting top Y offset (starting at `0`) for each route ID in `order`.
+    nonisolated static func topOffsets(
+        order: [String],
+        heights: [String: CGFloat],
+        defaultHeight: CGFloat = 128,
+        spacing: CGFloat = 13
+    ) -> [String: CGFloat] {
+        var result: [String: CGFloat] = [:]
+        var y: CGFloat = 0
+        for id in order {
+            result[id] = y
+            y += (heights[id] ?? defaultHeight) + spacing
+        }
+        return result
+    }
+
+    /// Evaluates whether the lifted card (`draggedID`, offset from its resting slot in `baseOrder` by `dragOffsetY`)
+    /// has crossed any adjacent sibling's midpoint within its allowed pin group (`0..<pinnedCount` for pinned routes,
+    /// `pinnedCount..<count` for unpinned routes), returning the updated order.
+    nonisolated static func updatedOrder(
+        draggedID: String,
+        dragOffsetY: CGFloat,
+        baseOrder: [String],
+        currentProposedOrder: [String],
+        pinnedCount: Int,
+        heights: [String: CGFloat],
+        defaultHeight: CGFloat = 128,
+        spacing: CGFloat = 13
+    ) -> [String] {
+        let baseTops = topOffsets(
+            order: baseOrder,
+            heights: heights,
+            defaultHeight: defaultHeight,
+            spacing: spacing
+        )
+        guard let originalTopY = baseTops[draggedID],
+              let currentIndex = currentProposedOrder.firstIndex(of: draggedID) else {
+            return currentProposedOrder
+        }
+
+        let isPinned = currentIndex < pinnedCount
+        let minAllowedIndex = isPinned ? 0 : pinnedCount
+        let maxAllowedIndex = isPinned ? max(0, pinnedCount - 1) : max(0, currentProposedOrder.count - 1)
+        guard minAllowedIndex < maxAllowedIndex else { return currentProposedOrder }
+
+        let draggedHeight = heights[draggedID] ?? defaultHeight
+        let draggedMidY = originalTopY + dragOffsetY + draggedHeight / 2
+
+        var working = currentProposedOrder
+        var index = currentIndex
+
+        while index > minAllowedIndex {
+            let proposedTops = topOffsets(
+                order: working,
+                heights: heights,
+                defaultHeight: defaultHeight,
+                spacing: spacing
+            )
+            let aboveID = working[index - 1]
+            let aboveTop = proposedTops[aboveID] ?? 0
+            let aboveHeight = heights[aboveID] ?? defaultHeight
+            let aboveMidY = aboveTop + aboveHeight / 2
+            if draggedMidY < aboveMidY {
+                working.swapAt(index, index - 1)
+                index -= 1
+            } else {
+                break
+            }
+        }
+
+        while index < maxAllowedIndex {
+            let proposedTops = topOffsets(
+                order: working,
+                heights: heights,
+                defaultHeight: defaultHeight,
+                spacing: spacing
+            )
+            let belowID = working[index + 1]
+            let belowTop = proposedTops[belowID] ?? 0
+            let belowHeight = heights[belowID] ?? defaultHeight
+            let belowMidY = belowTop + belowHeight / 2
+            if draggedMidY > belowMidY {
+                working.swapAt(index, index + 1)
+                index += 1
+            } else {
+                break
+            }
+        }
+
+        return working
+    }
+
+    /// Applies gentle Apple-style rubber-band resistance if the lifted card is pulled past
+    /// the top/bottom edge of its pin group.
+    nonisolated static func rubberBandedOffsetY(
+        rawOffsetY: CGFloat,
+        draggedID: String,
+        baseOrder: [String],
+        pinnedCount: Int,
+        heights: [String: CGFloat],
+        defaultHeight: CGFloat = 128,
+        spacing: CGFloat = 13
+    ) -> CGFloat {
+        let baseTops = topOffsets(
+            order: baseOrder,
+            heights: heights,
+            defaultHeight: defaultHeight,
+            spacing: spacing
+        )
+        guard let originalTopY = baseTops[draggedID],
+              let baseIndex = baseOrder.firstIndex(of: draggedID) else {
+            return rawOffsetY
+        }
+
+        let isPinned = baseIndex < pinnedCount
+        let groupStart = isPinned ? 0 : pinnedCount
+        let groupEnd = isPinned ? max(0, pinnedCount - 1) : max(0, baseOrder.count - 1)
+        guard groupStart <= groupEnd, groupEnd < baseOrder.count else { return rawOffsetY }
+
+        let draggedHeight = heights[draggedID] ?? defaultHeight
+        let minTopY = baseTops[baseOrder[groupStart]] ?? 0
+        let lastID = baseOrder[groupEnd]
+        let maxBottomY = (baseTops[lastID] ?? 0) + (heights[lastID] ?? defaultHeight)
+        let maxTopY = max(minTopY, maxBottomY - draggedHeight)
+
+        let targetTopY = originalTopY + rawOffsetY
+        if targetTopY < minTopY {
+            let overshoot = minTopY - targetTopY
+            return (minTopY - originalTopY) - rubberBand(overshoot)
+        } else if targetTopY > maxTopY {
+            let overshoot = targetTopY - maxTopY
+            return (maxTopY - originalTopY) + rubberBand(overshoot)
+        }
+        return rawOffsetY
+    }
+
+    private nonisolated static func rubberBand(_ overshoot: CGFloat) -> CGFloat {
+        let limit: CGFloat = 34
+        return (overshoot * 0.35 * limit) / (overshoot * 0.35 + limit)
     }
 }

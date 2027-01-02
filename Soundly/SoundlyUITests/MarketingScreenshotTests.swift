@@ -97,4 +97,33 @@ final class MarketingScreenshotTests: XCTestCase {
         // Home screen -> Dynamic Island compact
         XCUIDevice.shared.press(.home); sleep(3); shot("15_home_dynamic_island")
     }
+
+    /// Captures real Saved Routes list + interactive Link Map Carousel with seeded routes.
+    @MainActor
+    func testCaptureSavedRoutesAndMap() throws {
+        let app = XCUIApplication()
+        app.launch()
+        let guest = app.buttons["Continue without Account"]
+        if guest.waitForExistence(timeout: 6) { guest.tap() }
+        sleep(2)
+
+        let savedTab = app.tabBars.buttons["Saved Routes"]
+        if savedTab.waitForExistence(timeout: 6) { savedTab.tap() }
+        sleep(6) // let live route estimates load
+        shot("20_saved_routes_list")
+
+        let mapBtn = app.buttons["Open map carousel"]
+        if mapBtn.waitForExistence(timeout: 6) {
+            mapBtn.tap()
+            sleep(6) // let MapKit tiles + corridor polyline settle
+            shot("21_saved_routes_map_1")
+
+            // Swipe the bottom carousel card to the second saved route
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.78))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.78))
+            start.press(forDuration: 0.05, thenDragTo: end)
+            sleep(4)
+            shot("22_saved_routes_map_2")
+        }
+    }
 }
