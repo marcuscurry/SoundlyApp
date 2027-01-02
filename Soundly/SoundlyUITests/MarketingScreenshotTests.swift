@@ -126,4 +126,55 @@ final class MarketingScreenshotTests: XCTestCase {
             shot("22_saved_routes_map_2")
         }
     }
+
+    /// Starts a real Live Activity from a Saved Route Watch chip, then captures
+    /// the compact Dynamic Island, expanded Dynamic Island, and Lock Screen Live Activity banner.
+    @MainActor
+    func testCaptureLiveActivityAndDynamicIsland() throws {
+        let app = XCUIApplication()
+        app.launch()
+        let guest = app.buttons["Continue without Account"]
+        if guest.waitForExistence(timeout: 5) { guest.tap() }
+        sleep(2)
+
+        let savedTab = app.tabBars.buttons["Saved Routes"]
+        if savedTab.waitForExistence(timeout: 6) { savedTab.tap() }
+        sleep(5)
+
+        let watchBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Watch '")).firstMatch
+        XCTAssertTrue(watchBtn.waitForExistence(timeout: 8), "Expected a Watch train chip on Saved Routes")
+        watchBtn.tap()
+        sleep(2)
+
+        // Allow notifications if prompted
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for label in ["Allow", "Allow While Using App"] {
+            let alertBtn = springboard.buttons[label]
+            if alertBtn.waitForExistence(timeout: 2) { alertBtn.tap(); sleep(1) }
+        }
+        sleep(2)
+        shot("30_watching_in_app")
+
+        // Go to Home Screen -> compact Dynamic Island
+        XCUIDevice.shared.press(.home)
+        sleep(3)
+        shot("31_dynamic_island_compact")
+
+        // Long-press Dynamic Island -> expanded Dynamic Island
+        let island = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.025))
+        island.press(forDuration: 0.8)
+        sleep(2)
+        shot("32_dynamic_island_expanded")
+
+        // Tap outside to collapse Dynamic Island
+        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)).tap()
+        sleep(1)
+
+        // Pull down Notification Center / Lock Screen to reveal full Live Activity banner
+        let topDragStart = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.01))
+        let topDragEnd = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.85))
+        topDragStart.press(forDuration: 0.05, thenDragTo: topDragEnd)
+        sleep(2)
+        shot("33_lock_screen_live_activity")
+    }
 }

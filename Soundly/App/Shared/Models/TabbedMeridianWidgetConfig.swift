@@ -113,6 +113,36 @@ enum TabbedMeridianWidgetConfig {
         return first
     }
 
+    /// Resolves the stored active station ID for a configuration signature, or `nil` if no tab has been tapped yet.
+    nonisolated static func storedActiveStationID(
+        for configurationSignature: String,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) -> String? {
+        let trimmedSig = configurationSignature.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSig.isEmpty,
+              let map = defaults.dictionary(forKey: SharedStore.tabbedMeridianActiveMapKey) as? [String: String],
+              let stored = map[trimmedSig]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !stored.isEmpty else {
+            return nil
+        }
+        return stored
+    }
+
+    /// Resolves the currently active station ID purely from `configurationSignature` + shared defaults
+    /// (falling back to the first station in the signature when no tab has been explicitly tapped yet).
+    nonisolated static func effectiveActiveStationID(
+        for configurationSignature: String,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) -> String? {
+        if let stored = storedActiveStationID(for: configurationSignature, in: defaults) {
+            return stored
+        }
+        return configurationSignature
+            .split(separator: "|", maxSplits: 1, omittingEmptySubsequences: true)
+            .first
+            .map(String.init)
+    }
+
     /// Persists the user's tapped tab selection for a specific widget tab-list signature.
     nonisolated static func setActiveStation(
         stationID: String,
@@ -139,6 +169,167 @@ enum TabbedMeridianWidgetConfig {
         }
 
         defaults.set(map, forKey: SharedStore.tabbedMeridianActiveMapKey)
+    }
+
+    // MARK: - Interactive Tab-Switch Fast-Path Coordination
+
+    struct InteractiveTabSwitchMarker: Codable, Equatable {
+        let stationID: String
+        let timestamp: Date
+    }
+
+    /// Window during which a `timeline(for:in:)` call following `SelectTabbedMeridianStationIntent`
+    /// is treated as an interactive tab switch and bypasses blocking multi-tab network fetches.
+    nonisolated static let interactiveTabSwitchMarkerTTL: TimeInterval = 12
+
+    /// Shorter network deadline used only when an interactively tapped tab has zero usable cache.
+    nonisolated static let interactiveTabSwitchNetworkDeadline: TimeInterval = 4.5
+
+    /// Minimum delay before asking WidgetKit for a background refresh after serving stale (>5m) cache on a tap.
+    nonisolated static let staleTabRevalidateDelay: TimeInterval = 15
+
+    /// Records that the user just interactively switched to `stationID` on the widget matching `configurationSignature`.
+    nonisolated static func markInteractiveTabSwitch(
+        stationID: String,
+        configurationSignature: String,
+        at now: Date = .now,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) {
+        let trimmedStation = stationID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSig = configurationSignature.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedStation.isEmpty, !trimmedSig.isEmpty else { return }
+
+        var map = loadInteractiveTabSwitchMap(in: defaults)
+        map[trimmedSig] = InteractiveTabSwitchMarker(stationID: trimmedStation, timestamp: now)
+
+        if map.count > maxStoredTabSelections {
+            let kept = map
+                .sorted { $0.value.timestamp > $1.value.timestamp }
+                .prefix(maxStoredTabSelections)
+            map = Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
+        }
+
+        if let encoded = try? JSONEncoder().encode(map) {
+            defaults.set(encoded, forKey: SharedStore.tabbedMeridianTabSwitchMarkerKey)
+        }
+    }
+
+    /// Returns `true` and consumes the marker if `configurationSignature` just switched to `activeStationID`
+    /// within `maxAge` seconds. Preserves newer markers written by rapid subsequent taps.
+    @discardableResult
+    nonisolated static func consumeInteractiveTabSwitch(
+        for configurationSignature: String,
+        activeStationID: String,
+        maxAge: TimeInterval = interactiveTabSwitchMarkerTTL,
+        now: Date = .now,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) -> Bool {
+        let trimmedSig = configurationSignature.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSig.isEmpty else { return false }
+
+        var map = loadInteractiveTabSwitchMap(in: defaults)
+        guard let marker = map[trimmedSig] else { return false }
+
+        let age = now.timeIntervalSince(marker.timestamp)
+        if age > maxAge || age < -5 {
+            map.removeValue(forKey: trimmedSig)
+            saveInteractiveTabSwitchMap(map, in: defaults)
+            return false
+        }
+
+        guard marker.stationID == activeStationID else {
+            return false
+        }
+
+        map.removeValue(forKey: trimmedSig)
+        saveInteractiveTabSwitchMap(map, in: defaults)
+        return true
+    }
+
+    nonisolated private static func loadInteractiveTabSwitchMap(
+        in defaults: UserDefaults
+    ) -> [String: InteractiveTabSwitchMarker] {
+        guard let data = defaults.data(forKey: SharedStore.tabbedMeridianTabSwitchMarkerKey),
+              let map = try? JSONDecoder().decode([String: InteractiveTabSwitchMarker].self, from: data) else {
+            return [:]
+        }
+        return map
+    }
+
+    nonisolated private static func saveInteractiveTabSwitchMap(
+        _ map: [String: InteractiveTabSwitchMarker],
+        in defaults: UserDefaults
+    ) {
+        if map.isEmpty {
+            defaults.removeObject(forKey: SharedStore.tabbedMeridianTabSwitchMarkerKey)
+        } else if let encoded = try? JSONEncoder().encode(map) {
+            defaults.set(encoded, forKey: SharedStore.tabbedMeridianTabSwitchMarkerKey)
+        }
+    }
+
+    /// Decision plan for `TabbedMeridianTimelineProvider.timeline(for:in:)`.
+    enum TimelineFetchPlan: Equatable {
+        /// Serve `activeStation` from cache immediately with zero network wait.
+        /// `nextReloadInterval` is the `.after(...)` reload policy delay (while timeline entries still span a full countdown horizon).
+        case serveCachedImmediately(nextReloadInterval: TimeInterval)
+        /// Fetch only the active station's stops (fast path on cold cache miss during an interactive tap).
+        case fetchActiveStationOnly
+        /// Standard background/scheduled refresh: pre-warm all stale configured tabs together.
+        case fetchStaleTabs
+    }
+
+    /// Determines whether `MultiStationTransitWidget` can swap tabs immediately from cache with zero network wait,
+    /// fetch only the tapped station on a cold cache miss, or perform a full multi-tab background pre-warm.
+    static func resolveTimelineFetchPlan(
+        isInteractiveTabSwitch: Bool,
+        activeStationCache: SharedStationArrivalsCache?,
+        activeMethod: TransitMethod,
+        hasAnyStaleTab: Bool,
+        normalRefreshInterval: TimeInterval,
+        staleFallbackMaxAge: TimeInterval,
+        now: Date = .now
+    ) -> TimelineFetchPlan {
+        guard isInteractiveTabSwitch else {
+            if !hasAnyStaleTab, let activeStationCache {
+                let age = max(0, now.timeIntervalSince(activeStationCache.timestamp))
+                let remaining = max(30, normalRefreshInterval - age)
+                return .serveCachedImmediately(nextReloadInterval: remaining)
+            }
+            return .fetchStaleTabs
+        }
+
+        guard let cached = activeStationCache else {
+            return .fetchActiveStationOnly
+        }
+
+        let age = max(0, now.timeIntervalSince(cached.timestamp))
+        guard age <= staleFallbackMaxAge else {
+            return .fetchActiveStationOnly
+        }
+
+        let visibleNow = visibleArrivalsForSlice(
+            from: cached.arrivals,
+            method: activeMethod,
+            sliceDate: now,
+            fetchedAt: cached.timestamp,
+            perDirectionLimit: 3
+        )
+        let isNightClosed = visibleNow.isEmpty && activeMethod.isCurrentlyClosedForNight(at: now)
+        let hasUsableContent = !visibleNow.isEmpty || isNightClosed || age <= sharedFreshCacheTTL
+
+        guard hasUsableContent else {
+            return .fetchActiveStationOnly
+        }
+
+        if age <= normalRefreshInterval {
+            // Preserve the true 5-minute refresh cadence from when this station was actually fetched.
+            let remaining = max(30, normalRefreshInterval - age)
+            return .serveCachedImmediately(nextReloadInterval: remaining)
+        }
+
+        // Cache is older than one refresh cycle (5–20m) but still has valid upcoming trains:
+        // swap tabs instantaneously and let WidgetKit revalidate in the background shortly afterward.
+        return .serveCachedImmediately(nextReloadInterval: staleTabRevalidateDelay)
     }
 
     /// Compact, uniform-length station label tailored for 1, 2, or 3 pills across a `.systemMedium` widget header.

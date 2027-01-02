@@ -282,9 +282,8 @@ enum ProAccessRules {
 
     /// Set to `true` for public TestFlight beta builds to unlock all Soundly Pro features
     /// for every beta tester without requiring StoreKit Sandbox sign-in.
-    /// IMPORTANT: Flip back to `false` before archiving the App Store Release build so
-    /// App Store Review and production users see the StoreKit paywall normally.
-    nonisolated static let isPublicBetaProUnlocked = true
+    /// Keep `false` for App Store Release builds.
+    nonisolated static let isPublicBetaProUnlocked = false
 
     /// Effective public-beta / paywall-disabled Pro unlock state. Automatically disabled while running XCTest
     /// so unit and StoreKit tests continue verifying Free vs. Pro gating deterministically.

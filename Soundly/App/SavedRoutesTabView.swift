@@ -1147,7 +1147,7 @@ private struct SavedRouteEditorView: View {
     }
 }
 
-private struct SharedLinesBadge: View {
+struct SharedLinesBadge: View {
     var body: some View {
         HStack(spacing: 3) {
             Circle()

@@ -121,7 +121,9 @@ final class SubscriptionManager {
             return false
         }
         #endif
-        return ProAccessRules.isPublicBetaProActive && !storeKitPlan.isPro
+        return ProAccessRules.isPublicBetaProUnlocked
+            && ProAccessRules.isPublicBetaProActive
+            && !storeKitPlan.isPro
     }
 
     var isPro: Bool {

@@ -19,6 +19,7 @@ enum SharedStore {
     nonisolated static let latestStationArrivalsCacheKey = "latestStationArrivalsCache_v1"
     nonisolated static let multiStationArrivalsCacheKey = "multiStationArrivalsCache_v1"
     nonisolated static let tabbedMeridianActiveMapKey = "tabbedMeridianActiveBySignature_v1"
+    nonisolated static let tabbedMeridianTabSwitchMarkerKey = "tabbedMeridianTabSwitchMarker_v1"
     nonisolated static let lastPeerWidgetSyncReloadAtKey = "lastPeerWidgetSyncReloadAt_v1"
     nonisolated private static let maxMultiStationCacheEntries = 8
 
@@ -464,6 +465,7 @@ enum SharedStore {
                 latestStationArrivalsCacheKey,
                 multiStationArrivalsCacheKey,
                 tabbedMeridianActiveMapKey,
+                tabbedMeridianTabSwitchMarkerKey,
                 lastPeerWidgetSyncReloadAtKey,
                 profileAvatarBase64Key,
                 persistedWatchedTrainSnapshotKey,
@@ -651,6 +653,134 @@ enum SharedStore {
         }
     }
 
+    /// Batched write for multiple stations at once (e.g. Multi-Station widget background pre-warm),
+    /// avoiding repeated UserDefaults JSON read-modify-write cycles per tab.
+    static func saveStationArrivalsCaches(
+        _ entries: [(stopIDs: [String], arrivals: [Arrival], alerts: [TransitAlert], timestamp: Date)],
+        preserveExistingAlerts: Bool = false,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) {
+        guard !entries.isEmpty else { return }
+
+        var map: [String: SharedStationArrivalsCache] = [:]
+        if let existingData = defaults.data(forKey: multiStationArrivalsCacheKey),
+           let existingMap = try? JSONDecoder().decode([String: SharedStationArrivalsCache].self, from: existingData) {
+            map = existingMap
+        }
+
+        let existingLatest: SharedStationArrivalsCache?
+        if preserveExistingAlerts,
+           let latestData = defaults.data(forKey: latestStationArrivalsCacheKey),
+           let decodedLatest = try? JSONDecoder().decode(SharedStationArrivalsCache.self, from: latestData) {
+            existingLatest = decodedLatest
+        } else {
+            existingLatest = nil
+        }
+
+        var lastSavedPayload: SharedStationArrivalsCache?
+
+        for entry in entries {
+            let stopKey = stationCacheStopKey(for: entry.stopIDs)
+            guard !stopKey.isEmpty else { continue }
+
+            let effectiveAlerts: [TransitAlert]
+            if preserveExistingAlerts && entry.alerts.isEmpty {
+                if let existing = map[stopKey], !existing.alerts.isEmpty {
+                    effectiveAlerts = existing.alerts.filter { $0.isActive(at: entry.timestamp) }
+                } else if let existingLatest, existingLatest.stopKey == stopKey {
+                    effectiveAlerts = existingLatest.alerts.filter { $0.isActive(at: entry.timestamp) }
+                } else {
+                    effectiveAlerts = entry.alerts
+                }
+            } else {
+                effectiveAlerts = entry.alerts
+            }
+
+            let payload = SharedStationArrivalsCache(
+                stopKey: stopKey,
+                arrivals: entry.arrivals,
+                alerts: effectiveAlerts,
+                timestamp: entry.timestamp
+            )
+            map[stopKey] = payload
+            lastSavedPayload = payload
+        }
+
+        guard let lastSavedPayload else { return }
+
+        if let encodedLatest = try? JSONEncoder().encode(lastSavedPayload) {
+            defaults.set(encodedLatest, forKey: latestStationArrivalsCacheKey)
+        }
+
+        if map.count > maxMultiStationCacheEntries {
+            let kept = map
+                .sorted { $0.value.timestamp > $1.value.timestamp }
+                .prefix(maxMultiStationCacheEntries)
+            map = Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
+        }
+
+        if let encodedMap = try? JSONEncoder().encode(map) {
+            defaults.set(encodedMap, forKey: multiStationArrivalsCacheKey)
+        }
+    }
+
+    /// Loads cached arrivals for multiple station stop-ID groups in a single UserDefaults JSON decode pass.
+    static func loadStationArrivalsCaches(
+        forStopIDGroups stopIDGroups: [[String]],
+        maxAge: TimeInterval? = nil,
+        now: Date = .now,
+        in defaults: UserDefaults = SharedStore.defaults
+    ) -> [String: SharedStationArrivalsCache] {
+        let stopKeys = stopIDGroups.map(stationCacheStopKey(for:)).filter { !$0.isEmpty }
+        guard !stopKeys.isEmpty else { return [:] }
+
+        let latestCached: SharedStationArrivalsCache?
+        if let data = defaults.data(forKey: latestStationArrivalsCacheKey),
+           let latest = try? JSONDecoder().decode(SharedStationArrivalsCache.self, from: data) {
+            latestCached = latest
+        } else {
+            latestCached = nil
+        }
+
+        var map: [String: SharedStationArrivalsCache]?
+        if let mapData = defaults.data(forKey: multiStationArrivalsCacheKey),
+           let decodedMap = try? JSONDecoder().decode([String: SharedStationArrivalsCache].self, from: mapData) {
+            map = decodedMap
+        }
+
+        let nowMs = Int64(now.timeIntervalSince1970 * 1_000)
+        var results: [String: SharedStationArrivalsCache] = [:]
+
+        for stopKey in Set(stopKeys) {
+            let decoded: SharedStationArrivalsCache
+            if let latestCached, latestCached.stopKey == stopKey {
+                decoded = latestCached
+            } else if let cached = map?[stopKey] {
+                decoded = cached
+            } else {
+                continue
+            }
+
+            if let maxAge, now.timeIntervalSince(decoded.timestamp) > maxAge {
+                continue
+            }
+
+            let futureArrivals = decoded.arrivals.filter {
+                $0.shouldDisplayOnArrivalBoard(at: now)
+                    || nowMs <= max($0.effectiveDepartureTimeMs, $0.effectiveArrivalTimeMs + 15_000)
+            }
+            let activeAlerts = decoded.alerts.filter { $0.isActive(at: now) }
+            results[stopKey] = SharedStationArrivalsCache(
+                stopKey: decoded.stopKey,
+                arrivals: futureArrivals,
+                alerts: activeAlerts,
+                timestamp: decoded.timestamp
+            )
+        }
+
+        return results
+    }
+
     nonisolated private static func stationCacheStopKey(forStopIDs stopIDs: [String]) -> String {
         stationCacheStopKey(for: stopIDs)
     }
@@ -721,6 +851,7 @@ enum SharedStore {
             latestStationArrivalsCacheKey,
             multiStationArrivalsCacheKey,
             tabbedMeridianActiveMapKey,
+            tabbedMeridianTabSwitchMarkerKey,
             lastPeerWidgetSyncReloadAtKey,
             profileAvatarBase64Key,
         ]

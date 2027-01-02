@@ -9,7 +9,22 @@ nonisolated enum TransitMethod: String, CaseIterable, Identifiable, Codable, Has
 
     static let productionMethods: [TransitMethod] = [.line1, .line2, .allRail]
 
-    static let stationPickerMethods: [TransitMethod] = [.line1, .line2]
+    static let stationPickerMethods: [TransitMethod] = [.allRail, .line1, .line2]
+
+    /// Resolves the home transit filter method when selecting `station` while browsing under `pickerFilter`.
+    /// Single-line stations always snap to their sole serving line; shared 1 & 2 Line stations preserve `pickerFilter`.
+    nonisolated static func resolvedHomeMethod(
+        for station: TransitStationPair,
+        pickerFilter: TransitMethod
+    ) -> TransitMethod {
+        if station.isOnLine2 && !station.isOnLine1 {
+            return .line2
+        }
+        if station.isOnLine1 && !station.isOnLine2 {
+            return .line1
+        }
+        return pickerFilter
+    }
 
     var stationListTitle: String {
         switch self {

@@ -4034,6 +4034,251 @@ final class SoundlyTests: XCTestCase {
         XCTAssertEqual(cachedWestlake.arrivals.first?.tripHeadsign, "Lynnwood City Center")
         XCTAssertEqual(cachedCapHill.arrivals.first?.tripHeadsign, "Federal Way Downtown")
         XCTAssertEqual(cachedBellevue.arrivals.first?.routeLabel, "2 Line")
+
+        // Batched load decodes all 3 stations in one pass and respects maxAge
+        let batched = SharedStore.loadStationArrivalsCaches(
+            forStopIDGroups: [westlakeStops, capHillStops, bellevueStops],
+            maxAge: 300,
+            now: now.addingTimeInterval(120),
+            in: defaults
+        )
+        XCTAssertEqual(batched.count, 3)
+        XCTAssertEqual(batched[SharedStore.stationCacheStopKey(for: bellevueStops)]?.arrivals.first?.routeLabel, "2 Line")
+
+        // Batched save preserves existing alerts while updating all stations in a single write
+        let alert = TransitAlert(
+            id: "alert-batch-1",
+            summary: LocalizedStringValue(value: "Escalator Outage"),
+            description: LocalizedStringValue(value: "North mezzanine escalator out of service."),
+            severity: "INFO",
+            activeWindows: [TransitAlert.ActiveWindow(from: Int64(now.timeIntervalSince1970 * 1_000) - 60_000, to: Int64(now.timeIntervalSince1970 * 1_000) + 3_600_000)]
+        )
+        SharedStore.saveStationArrivalsCache(
+            stopIDs: westlakeStops,
+            arrivals: [],
+            alerts: [alert],
+            timestamp: now,
+            in: defaults
+        )
+        SharedStore.saveStationArrivalsCaches(
+            [
+                (
+                    stopIDs: westlakeStops,
+                    arrivals: [Arrival(routeShortName: "1 Line", tripHeadsign: "Lynnwood City Center", scheduledArrivalTimeMs: arrivalMs, predictedArrivalTimeMs: arrivalMs, status: "On time")],
+                    alerts: [],
+                    timestamp: now.addingTimeInterval(30)
+                ),
+                (
+                    stopIDs: capHillStops,
+                    arrivals: [Arrival(routeShortName: "2 Line", tripHeadsign: "Downtown Redmond", scheduledArrivalTimeMs: arrivalMs, predictedArrivalTimeMs: arrivalMs, status: "On time")],
+                    alerts: [],
+                    timestamp: now.addingTimeInterval(30)
+                ),
+            ],
+            preserveExistingAlerts: true,
+            in: defaults
+        )
+        let afterBatch = SharedStore.loadStationArrivalsCaches(
+            forStopIDGroups: [westlakeStops, capHillStops],
+            maxAge: 75,
+            now: now.addingTimeInterval(45),
+            in: defaults
+        )
+        XCTAssertEqual(afterBatch[SharedStore.stationCacheStopKey(for: westlakeStops)]?.alerts.map(\.id), ["alert-batch-1"])
+        XCTAssertEqual(afterBatch[SharedStore.stationCacheStopKey(for: capHillStops)]?.arrivals.first?.routeLabel, "2 Line")
+    }
+
+    func testTabbedMeridianInteractiveTabSwitchMarkerAndInstantFetchPlan() throws {
+        let suiteName = "SoundlyTests.TabbedMeridianFastSwitch.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tabs = try [
+            XCTUnwrap(TransitStation.stationPair(id: "Westlake Station")),
+            XCTUnwrap(TransitStation.stationPair(id: "Capitol Hill Station")),
+            XCTUnwrap(TransitStation.stationPair(id: "Bellevue Downtown")),
+        ]
+        let sig = TabbedMeridianWidgetConfig.configurationSignature(for: tabs)
+
+        // Effective active ID defaults to first tab in signature before any tap
+        XCTAssertEqual(
+            TabbedMeridianWidgetConfig.effectiveActiveStationID(for: sig, in: defaults),
+            "Westlake Station"
+        )
+
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "America/Los_Angeles") ?? .current
+        let noon = try XCTUnwrap(
+            cal.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 12, minute: 0, second: 0))
+        )
+
+        // 1. Marking tab switch to Capitol Hill is consumed only for Capitol Hill and never clobbers a newer rapid tap.
+        TabbedMeridianWidgetConfig.markInteractiveTabSwitch(
+            stationID: "Capitol Hill Station",
+            configurationSignature: sig,
+            at: noon,
+            in: defaults
+        )
+        // Rapid second tap to Bellevue overwrites marker; an older timeline checking Capitol Hill does not consume Bellevue's marker.
+        TabbedMeridianWidgetConfig.markInteractiveTabSwitch(
+            stationID: "Bellevue Downtown",
+            configurationSignature: sig,
+            at: noon.addingTimeInterval(0.3),
+            in: defaults
+        )
+        XCTAssertFalse(
+            TabbedMeridianWidgetConfig.consumeInteractiveTabSwitch(
+                for: sig,
+                activeStationID: "Capitol Hill Station",
+                now: noon.addingTimeInterval(0.4),
+                in: defaults
+            )
+        )
+        XCTAssertTrue(
+            TabbedMeridianWidgetConfig.consumeInteractiveTabSwitch(
+                for: sig,
+                activeStationID: "Bellevue Downtown",
+                now: noon.addingTimeInterval(0.5),
+                in: defaults
+            )
+        )
+        // Second consume returns false (one-shot)
+        XCTAssertFalse(
+            TabbedMeridianWidgetConfig.consumeInteractiveTabSwitch(
+                for: sig,
+                activeStationID: "Bellevue Downtown",
+                now: noon.addingTimeInterval(0.6),
+                in: defaults
+            )
+        )
+
+        // 2. Expired markers (>12s) are ignored and cleaned up; sign-out clears active markers too.
+        TabbedMeridianWidgetConfig.markInteractiveTabSwitch(
+            stationID: "Capitol Hill Station",
+            configurationSignature: sig,
+            at: noon,
+            in: defaults
+        )
+        XCTAssertFalse(
+            TabbedMeridianWidgetConfig.consumeInteractiveTabSwitch(
+                for: sig,
+                activeStationID: "Capitol Hill Station",
+                now: noon.addingTimeInterval(20),
+                in: defaults
+            )
+        )
+        TabbedMeridianWidgetConfig.markInteractiveTabSwitch(
+            stationID: "Capitol Hill Station",
+            configurationSignature: sig,
+            at: noon,
+            in: defaults
+        )
+        SharedStore.deactivateUserSession(in: defaults)
+        XCTAssertFalse(
+            TabbedMeridianWidgetConfig.consumeInteractiveTabSwitch(
+                for: sig,
+                activeStationID: "Capitol Hill Station",
+                now: noon.addingTimeInterval(1),
+                in: defaults
+            )
+        )
+
+        // 3. Timeline fetch planner: interactive tap with 2-minute-old cache swaps immediately (0 network wait)
+        //    even when other tabs are stale, preserving the remaining 3-minute refresh cadence.
+        let upcomingArrival = Arrival(
+            routeShortName: "1 Line",
+            tripHeadsign: "Lynnwood City Center",
+            scheduledArrivalTimeMs: Int64(noon.addingTimeInterval(5 * 60).timeIntervalSince1970 * 1_000),
+            predictedArrivalTimeMs: Int64(noon.addingTimeInterval(5 * 60).timeIntervalSince1970 * 1_000),
+            status: "On time"
+        )
+        let twoMinOldCache = SharedStationArrivalsCache(
+            stopKey: "40_1121,40_99610",
+            arrivals: [upcomingArrival],
+            alerts: [],
+            timestamp: noon.addingTimeInterval(-120)
+        )
+        let planNormalCycle = TabbedMeridianWidgetConfig.resolveTimelineFetchPlan(
+            isInteractiveTabSwitch: true,
+            activeStationCache: twoMinOldCache,
+            activeMethod: .allRail,
+            hasAnyStaleTab: true,
+            normalRefreshInterval: 300,
+            staleFallbackMaxAge: 1_200,
+            now: noon
+        )
+        XCTAssertEqual(planNormalCycle, .serveCachedImmediately(nextReloadInterval: 180))
+
+        // 4. Interactive tap with 8-minute-old cache that still has upcoming trains swaps immediately
+        //    and schedules a prompt background revalidation (15s).
+        let eightMinOldCache = SharedStationArrivalsCache(
+            stopKey: "40_1121,40_99610",
+            arrivals: [upcomingArrival],
+            alerts: [],
+            timestamp: noon.addingTimeInterval(-480)
+        )
+        let planStaleUsable = TabbedMeridianWidgetConfig.resolveTimelineFetchPlan(
+            isInteractiveTabSwitch: true,
+            activeStationCache: eightMinOldCache,
+            activeMethod: .allRail,
+            hasAnyStaleTab: true,
+            normalRefreshInterval: 300,
+            staleFallbackMaxAge: 1_200,
+            now: noon
+        )
+        XCTAssertEqual(
+            planStaleUsable,
+            .serveCachedImmediately(nextReloadInterval: TabbedMeridianWidgetConfig.staleTabRevalidateDelay)
+        )
+
+        // 5. Interactive tap with 8-minute-old cache whose trains already departed (daytime) fetches active station only.
+        let departedArrival = Arrival(
+            routeShortName: "1 Line",
+            tripHeadsign: "Lynnwood City Center",
+            scheduledArrivalTimeMs: Int64(noon.addingTimeInterval(-120).timeIntervalSince1970 * 1_000),
+            predictedArrivalTimeMs: Int64(noon.addingTimeInterval(-120).timeIntervalSince1970 * 1_000),
+            status: "On time"
+        )
+        let depletedCache = SharedStationArrivalsCache(
+            stopKey: "40_1121,40_99610",
+            arrivals: [departedArrival],
+            alerts: [],
+            timestamp: noon.addingTimeInterval(-480)
+        )
+        let planDepleted = TabbedMeridianWidgetConfig.resolveTimelineFetchPlan(
+            isInteractiveTabSwitch: true,
+            activeStationCache: depletedCache,
+            activeMethod: .allRail,
+            hasAnyStaleTab: true,
+            normalRefreshInterval: 300,
+            staleFallbackMaxAge: 1_200,
+            now: noon
+        )
+        XCTAssertEqual(planDepleted, .fetchActiveStationOnly)
+
+        // 6. Interactive tap with cold cache miss (nil) fetches ONLY the active station instead of blocking on all 3 tabs.
+        let planColdMiss = TabbedMeridianWidgetConfig.resolveTimelineFetchPlan(
+            isInteractiveTabSwitch: true,
+            activeStationCache: nil,
+            activeMethod: .allRail,
+            hasAnyStaleTab: true,
+            normalRefreshInterval: 300,
+            staleFallbackMaxAge: 1_200,
+            now: noon
+        )
+        XCTAssertEqual(planColdMiss, .fetchActiveStationOnly)
+
+        // 7. Scheduled background refresh (not a tab switch) with 2-minute-old cache pre-warms all stale tabs together.
+        let planScheduledRefresh = TabbedMeridianWidgetConfig.resolveTimelineFetchPlan(
+            isInteractiveTabSwitch: false,
+            activeStationCache: twoMinOldCache,
+            activeMethod: .allRail,
+            hasAnyStaleTab: true,
+            normalRefreshInterval: 300,
+            staleFallbackMaxAge: 1_200,
+            now: noon
+        )
+        XCTAssertEqual(planScheduledRefresh, .fetchStaleTabs)
     }
 
     func testStationDeepLinkRoundTripsAndActivatesStation() throws {
@@ -5078,6 +5323,25 @@ final class SoundlyTests: XCTestCase {
         XCTAssertNil(SavedRoute.inferredTransitMethod(origin: seatac, destination: bellevue))
         // Identical stop returns nil
         XCTAssertNil(SavedRoute.inferredTransitMethod(origin: westlake, destination: westlake))
+    }
+
+    func testStationPickerResolvedHomeMethodAndAllFilter() throws {
+        XCTAssertEqual(TransitMethod.stationPickerMethods, [.allRail, .line1, .line2])
+
+        let westlake = try XCTUnwrap(TransitStation.stationPair(id: "Westlake Station"))
+        let seatac = try XCTUnwrap(TransitStation.stationPair(id: "SeaTac/Airport Station"))
+        let bellevue = try XCTUnwrap(TransitStation.stationPair(id: "Bellevue Downtown"))
+
+        // Single-line stations always resolve to their serving line regardless of picker filter
+        XCTAssertEqual(TransitMethod.resolvedHomeMethod(for: seatac, pickerFilter: .allRail), .line1)
+        XCTAssertEqual(TransitMethod.resolvedHomeMethod(for: seatac, pickerFilter: .line2), .line1)
+        XCTAssertEqual(TransitMethod.resolvedHomeMethod(for: bellevue, pickerFilter: .allRail), .line2)
+        XCTAssertEqual(TransitMethod.resolvedHomeMethod(for: bellevue, pickerFilter: .line1), .line2)
+
+        // Shared 1 & 2 Line stations preserve the user's selected picker filter (All, 1 Line, or 2 Line)
+        XCTAssertEqual(TransitMethod.resolvedHomeMethod(for: westlake, pickerFilter: .allRail), .allRail)
+        XCTAssertEqual(TransitMethod.resolvedHomeMethod(for: westlake, pickerFilter: .line1), .line1)
+        XCTAssertEqual(TransitMethod.resolvedHomeMethod(for: westlake, pickerFilter: .line2), .line2)
     }
 }
 

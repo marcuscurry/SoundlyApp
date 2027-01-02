@@ -117,6 +117,7 @@ struct SelectTabbedMeridianStationIntent: AppIntent {
     static var title: LocalizedStringResource = "Switch Station Tab"
     static var description = IntentDescription("Switches the active station tab in the Multi-Station Meridian widget.")
     static var isDiscoverable: Bool = false
+    static var openAppWhenRun: Bool = false
 
     @Parameter(title: "Station ID")
     var stationID: String
@@ -133,16 +134,19 @@ struct SelectTabbedMeridianStationIntent: AppIntent {
 
     func perform() async throws -> some IntentResult {
         let defaults = SharedStore.defaults
+        let previousActiveID = TabbedMeridianWidgetConfig.effectiveActiveStationID(
+            for: configurationSignature,
+            in: defaults
+        )
         TabbedMeridianWidgetConfig.setActiveStation(
             stationID: stationID,
             configurationSignature: configurationSignature,
             in: defaults
         )
-        if let pair = TransitStation.stationPair(id: stationID),
-           TabbedMeridianWidgetConfig.matchesSingleWidgetStation(pair, in: defaults) {
-            SharedStore.notifyPeerWidgetIfEligible(
-                kind: TabbedMeridianWidgetConfig.singleStationWidgetKind,
-                minInterval: 10,
+        if previousActiveID != stationID {
+            TabbedMeridianWidgetConfig.markInteractiveTabSwitch(
+                stationID: stationID,
+                configurationSignature: configurationSignature,
                 in: defaults
             )
         }

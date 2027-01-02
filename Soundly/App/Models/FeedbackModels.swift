@@ -146,9 +146,7 @@ nonisolated enum AppDistributionEnvironment: String, Codable, Sendable {
         switch self {
         case .debug:
             return "DEBUG"
-        case .testFlight:
-            return "BETA"
-        case .appStore:
+        case .testFlight, .appStore:
             return nil
         }
     }

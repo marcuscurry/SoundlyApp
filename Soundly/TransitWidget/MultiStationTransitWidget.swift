@@ -113,10 +113,10 @@ struct TabbedMeridianTimelineProvider: AppIntentTimelineProvider {
         let stopIDs = Self.stopIDs(for: activeStation)
         if let cached = SharedStore.loadStationArrivalsCache(
             forStopIDs: stopIDs,
-            maxAge: TabbedMeridianWidgetConfig.sharedFreshCacheTTL,
+            maxAge: widgetStaleCacheFallbackMaxAge,
             in: defaults
         ) {
-            return Self.makeEntryForSlice(
+            let entry = Self.makeEntryForSlice(
                 tabs: tabs,
                 activeStation: activeStation,
                 signature: signature,
@@ -126,6 +126,9 @@ struct TabbedMeridianTimelineProvider: AppIntentTimelineProvider {
                 method: method,
                 trainStyle: trainStyle
             )
+            if !entry.arrivals.isEmpty || entry.state == .closed {
+                return entry
+            }
         }
 
         return TabbedMeridianWidgetEntry(
@@ -177,38 +180,115 @@ struct TabbedMeridianTimelineProvider: AppIntentTimelineProvider {
             return Self.timeline(from: lockedEntry, refreshInterval: widgetLockedProRefreshInterval)
         }
 
-        // Check fresh cache across all configured tabs first so interactive tab taps (<75s) swap in <20ms with 0 network wait.
+        let now = Date.now
+        let isInteractiveTabSwitch = TabbedMeridianWidgetConfig.consumeInteractiveTabSwitch(
+            for: signature,
+            activeStationID: activeStation.id,
+            now: now,
+            in: defaults
+        )
+
+        // Single-pass JSON decode across all configured tabs up to the stale fallback horizon.
+        let stopGroups = tabs.map(Self.stopIDs(for:))
+        let allCachedByStopKey = SharedStore.loadStationArrivalsCaches(
+            forStopIDGroups: stopGroups,
+            maxAge: widgetStaleCacheFallbackMaxAge,
+            now: now,
+            in: defaults
+        )
+
         var cachedByStationID: [String: SharedStationArrivalsCache] = [:]
         var staleStations: [TransitStationPair] = []
 
         for station in tabs {
-            if let fresh = SharedStore.loadStationArrivalsCache(
-                forStopIDs: Self.stopIDs(for: station),
-                maxAge: TabbedMeridianWidgetConfig.sharedFreshCacheTTL,
-                in: defaults
-            ) {
-                cachedByStationID[station.id] = fresh
+            let stopKey = SharedStore.stationCacheStopKey(for: Self.stopIDs(for: station))
+            if let cached = allCachedByStopKey[stopKey] {
+                cachedByStationID[station.id] = cached
+                if now.timeIntervalSince(cached.timestamp) > TabbedMeridianWidgetConfig.sharedFreshCacheTTL {
+                    staleStations.append(station)
+                }
             } else {
                 staleStations.append(station)
             }
         }
 
-        // Pre-warm all stale tabs together using deduplicated stopIDs so subsequent tab taps hit UserDefaults instantly.
+        let fetchPlan = TabbedMeridianWidgetConfig.resolveTimelineFetchPlan(
+            isInteractiveTabSwitch: isInteractiveTabSwitch,
+            activeStationCache: cachedByStationID[activeStation.id],
+            activeMethod: activeMethod,
+            hasAnyStaleTab: !staleStations.isEmpty,
+            normalRefreshInterval: widgetLoadedRefreshInterval,
+            staleFallbackMaxAge: widgetStaleCacheFallbackMaxAge,
+            now: now
+        )
+
+        // Fast path: swap tabs instantaneously (<5ms, zero network wait) whenever usable cache exists.
+        if case .serveCachedImmediately(let nextReloadInterval) = fetchPlan,
+           let activeSnapshot = cachedByStationID[activeStation.id] {
+            let initialEntry = Self.makeEntryForSlice(
+                tabs: tabs,
+                activeStation: activeStation,
+                signature: signature,
+                rawArrivals: activeSnapshot.arrivals,
+                sliceDate: now,
+                fetchedAt: activeSnapshot.timestamp,
+                method: activeMethod,
+                trainStyle: trainStyle
+            )
+            let horizon = initialEntry.state == .closed
+                ? widgetNeedsSelectionRefreshInterval
+                : widgetLoadedRefreshInterval
+            let reloadAfter = initialEntry.state == .closed
+                ? max(nextReloadInterval, widgetNeedsSelectionRefreshInterval)
+                : nextReloadInterval
+            return Self.arrivalsTimeline(
+                tabs: tabs,
+                activeStation: activeStation,
+                signature: signature,
+                rawArrivals: activeSnapshot.arrivals,
+                fetchedAt: activeSnapshot.timestamp,
+                method: activeMethod,
+                trainStyle: trainStyle,
+                refreshInterval: horizon,
+                reloadAfterInterval: reloadAfter
+            )
+        }
+
+        // Interactive cold-cache miss fetches ONLY the tapped station (2 stops, shorter deadline)
+        // so we never block on unselected tabs; normal refreshes pre-warm all stale tabs together.
+        let stationsToFetch: [TransitStationPair]
+        let networkDeadline: TimeInterval
+        switch fetchPlan {
+        case .fetchActiveStationOnly:
+            stationsToFetch = [activeStation]
+            networkDeadline = TabbedMeridianWidgetConfig.interactiveTabSwitchNetworkDeadline
+        case .fetchStaleTabs, .serveCachedImmediately:
+            stationsToFetch = staleStations
+            networkDeadline = widgetNetworkDeadline
+        }
+
         var activeFetchError: Error?
         var didRefreshSingleWidgetStationFromNetwork = false
-        if !staleStations.isEmpty {
-            let uniqueStopIDs = Array(Set(staleStations.flatMap(Self.stopIDs(for:))))
-            let stopResults = await fetchArrivalsByStop(stopIDs: uniqueStopIDs)
+        var freshCacheEntriesToSave: [(stopIDs: [String], arrivals: [Arrival], alerts: [TransitAlert], timestamp: Date)] = []
+
+        if !stationsToFetch.isEmpty {
+            let uniqueStopIDs = Array(Set(stationsToFetch.flatMap(Self.stopIDs(for:))))
+            let stopResults = await fetchArrivalsByStop(
+                stopIDs: uniqueStopIDs,
+                deadline: networkDeadline
+            )
             let fetchedTimestamp = Date.now
 
-            for station in staleStations {
+            for station in stationsToFetch {
                 let stationStops = Self.stopIDs(for: station)
                 var combined: [Arrival] = []
+                var receivedAnySuccess = false
                 var missingStopError: Error?
 
                 for stopID in stationStops {
                     switch stopResults[stopID] {
                     case .success(let stopArrivals):
+                        receivedAnySuccess = true
                         combined.append(contentsOf: stopArrivals)
                     case .failure(let error):
                         missingStopError = error
@@ -217,19 +297,18 @@ struct TabbedMeridianTimelineProvider: AppIntentTimelineProvider {
                     }
                 }
 
-                if combined.isEmpty, let missingStopError {
+                if !receivedAnySuccess {
                     if station.id == activeStation.id {
-                        activeFetchError = missingStopError
+                        activeFetchError = missingStopError ?? TransitAPI.TransitAPIError.serviceUnavailable
                     }
                 } else {
                     let sorted = combined.sorted { $0.effectiveArrivalDate < $1.effectiveArrivalDate }
-                    SharedStore.saveStationArrivalsCache(
+                    freshCacheEntriesToSave.append((
                         stopIDs: stationStops,
                         arrivals: sorted,
-                        preserveExistingAlerts: true,
-                        timestamp: fetchedTimestamp,
-                        in: defaults
-                    )
+                        alerts: [],
+                        timestamp: fetchedTimestamp
+                    ))
                     cachedByStationID[station.id] = SharedStationArrivalsCache(
                         stopKey: SharedStore.stationCacheStopKey(for: stationStops),
                         arrivals: sorted,
@@ -241,6 +320,14 @@ struct TabbedMeridianTimelineProvider: AppIntentTimelineProvider {
                     }
                 }
             }
+        }
+
+        if !freshCacheEntriesToSave.isEmpty {
+            SharedStore.saveStationArrivalsCaches(
+                freshCacheEntriesToSave,
+                preserveExistingAlerts: true,
+                in: defaults
+            )
         }
 
         if didRefreshSingleWidgetStationFromNetwork {
@@ -262,6 +349,16 @@ struct TabbedMeridianTimelineProvider: AppIntentTimelineProvider {
                 trainStyle: trainStyle
             )
             let interval = initialEntry.state == .closed ? widgetNeedsSelectionRefreshInterval : widgetLoadedRefreshInterval
+            let hasOtherUncachedTab = fetchPlan == .fetchActiveStationOnly
+                && tabs.contains { $0.id != activeStation.id && cachedByStationID[$0.id] == nil }
+            let reloadAfter: TimeInterval
+            if activeFetchError != nil {
+                reloadAfter = widgetErrorRefreshInterval
+            } else if hasOtherUncachedTab {
+                reloadAfter = 30
+            } else {
+                reloadAfter = interval
+            }
             return Self.arrivalsTimeline(
                 tabs: tabs,
                 activeStation: activeStation,
@@ -270,7 +367,8 @@ struct TabbedMeridianTimelineProvider: AppIntentTimelineProvider {
                 fetchedAt: activeSnapshot.timestamp,
                 method: activeMethod,
                 trainStyle: trainStyle,
-                refreshInterval: interval
+                refreshInterval: interval,
+                reloadAfterInterval: reloadAfter
             )
         }
 
@@ -313,10 +411,13 @@ struct TabbedMeridianTimelineProvider: AppIntentTimelineProvider {
         [station.northboundStop.stopID, station.southboundStop.stopID].filter { !$0.isEmpty }
     }
 
-    private func fetchArrivalsByStop(stopIDs: [String]) async -> [String: Result<[Arrival], Error>] {
-        // Bounded by `widgetNetworkDeadline` so pre-warming up to 3 tabs (6 stops) can never run the
-        // timeline past WidgetKit's budget; stops that miss the deadline fall back to cache / error state.
-        await fetchWidgetArrivalsByStop(api: api, stopIDs: stopIDs, method: .allRail)
+    private func fetchArrivalsByStop(
+        stopIDs: [String],
+        deadline: TimeInterval = widgetNetworkDeadline
+    ) async -> [String: Result<[Arrival], Error>] {
+        // Bounded by `deadline` so pre-warming up to 3 tabs (6 stops) or fast interactive cold misses
+        // can never run the timeline past WidgetKit's responsiveness budget.
+        await fetchWidgetArrivalsByStop(api: api, stopIDs: stopIDs, method: .allRail, deadline: deadline)
     }
 
     private static func makeEntryForSlice(
@@ -361,12 +462,14 @@ struct TabbedMeridianTimelineProvider: AppIntentTimelineProvider {
         fetchedAt: Date,
         method: TransitMethod,
         trainStyle: WidgetTrainStyle,
-        refreshInterval: TimeInterval
+        refreshInterval: TimeInterval,
+        reloadAfterInterval: TimeInterval? = nil
     ) -> Timeline<TabbedMeridianWidgetEntry> {
         let startDate = Date.now
+        let entriesHorizon = max(refreshInterval, reloadAfterInterval ?? refreshInterval)
         let sliceDates = TabbedMeridianWidgetConfig.alignedTimelineDates(
             from: startDate,
-            refreshInterval: refreshInterval
+            refreshInterval: entriesHorizon
         )
         let entries = sliceDates.map { sliceDate in
             makeEntryForSlice(
@@ -380,7 +483,8 @@ struct TabbedMeridianTimelineProvider: AppIntentTimelineProvider {
                 trainStyle: trainStyle
             )
         }
-        return Timeline(entries: entries, policy: .after(startDate.addingTimeInterval(refreshInterval)))
+        let policyDelay = reloadAfterInterval ?? refreshInterval
+        return Timeline(entries: entries, policy: .after(startDate.addingTimeInterval(policyDelay)))
     }
 
     private static func timeline(
@@ -575,58 +679,85 @@ struct TabbedMeridianWidgetEntryView: View {
                     )
             }
             .frame(height: 24)
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, 2)
         } else {
-            HStack(spacing: 4) {
-                ForEach(clampedTabs) { station in
-                    let isActive = station.id == entry.activeStation.id
-                    Button(
-                        intent: SelectTabbedMeridianStationIntent(
-                            stationID: station.id,
-                            configurationSignature: entry.configurationSignature
-                        )
-                    ) {
-                        let tabTitle = TabbedMeridianWidgetConfig.tabTitle(for: station.name, tabCount: clampedTabs.count)
-                        if isAccented && isActive {
-                            // Knock-out active station pill for Clear / Tinted Liquid Glass mode
-                            ZStack {
-                                Capsule()
-                                    .fill(Color.primary)
-
-                                Text(tabTitle)
-                                    .font(.system(size: 11.5, weight: .heavy, design: .rounded))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.76)
-                                    .allowsTightening(true)
-                                    .padding(.horizontal, 7)
-                                    .blendMode(.destinationOut)
-                            }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .compositingGroup()
-                            .widgetAccentable()
-                            .contentShape(Capsule())
-                        } else {
-                            Text(tabTitle)
-                                .font(.system(size: 11.5, weight: isActive ? .heavy : .semibold, design: .rounded))
-                                .foregroundStyle(tabForeground(isActive: isActive))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.76)
-                                .allowsTightening(true)
-                                .padding(.horizontal, 7)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .background(tabBackground(isActive: isActive), in: Capsule())
-                                .contentShape(Capsule())
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(2)
-            .frame(height: 26)
-            .background(tabTrackBackground, in: Capsule())
-            .overlay(
+            // Generous 40pt full-width top touch zone (zero dead top/inter-tab gaps) around a crisp 28pt visual track
+            // so thumb taps switch tabs reliably instead of hitting the outer `.widgetURL` deep-link area.
+            ZStack {
                 Capsule()
-                    .strokeBorder(tabTrackStroke, lineWidth: 0.75)
-            )
+                    .fill(tabTrackBackground)
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(tabTrackStroke, lineWidth: 0.75)
+                    )
+                    .frame(height: 28)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 7)
+                    .padding(.bottom, 5)
+
+                HStack(spacing: 0) {
+                    ForEach(clampedTabs) { station in
+                        let isActive = station.id == entry.activeStation.id
+                        let tabTitle = TabbedMeridianWidgetConfig.tabTitle(
+                            for: station.name,
+                            tabCount: clampedTabs.count
+                        )
+                        Button(
+                            intent: SelectTabbedMeridianStationIntent(
+                                stationID: station.id,
+                                configurationSignature: entry.configurationSignature
+                            )
+                        ) {
+                            tabPillLabel(title: tabTitle, isActive: isActive)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 24)
+                                .padding(.top, 9)
+                                .padding(.bottom, 7)
+                                .padding(.horizontal, 2)
+                                .frame(maxWidth: .infinity, minHeight: 40, maxHeight: 40)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 40)
+            }
+            .frame(height: 40)
+        }
+    }
+
+    @ViewBuilder
+    private func tabPillLabel(title: String, isActive: Bool) -> some View {
+        if isAccented && isActive {
+            // Knock-out active station pill for Clear / Tinted Liquid Glass mode
+            ZStack {
+                Capsule()
+                    .fill(Color.primary)
+
+                Text(title)
+                    .font(.system(size: 11.5, weight: .heavy, design: .rounded))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.76)
+                    .allowsTightening(true)
+                    .padding(.horizontal, 7)
+                    .blendMode(.destinationOut)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .compositingGroup()
+            .widgetAccentable()
+        } else {
+            Text(title)
+                .font(.system(size: 11.5, weight: isActive ? .heavy : .semibold, design: .rounded))
+                .foregroundStyle(tabForeground(isActive: isActive))
+                .lineLimit(1)
+                .minimumScaleFactor(0.76)
+                .allowsTightening(true)
+                .padding(.horizontal, 7)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(tabBackground(isActive: isActive), in: Capsule())
         }
     }
 
@@ -636,7 +767,7 @@ struct TabbedMeridianWidgetEntryView: View {
         VStack(spacing: 0) {
             topHeaderBar
 
-            Spacer(minLength: 3)
+            Spacer(minLength: 1)
 
             HStack(alignment: .center, spacing: 8) {
                 MediumMeridianDirectionDeck(
@@ -675,13 +806,16 @@ struct TabbedMeridianWidgetEntryView: View {
                     showLineUnderTags: showsBothLinesInLegend
                 )
             }
+            .padding(.horizontal, 14)
+            .invalidatableContent()
 
             Spacer(minLength: 3)
 
             footerLegendBar
+                .padding(.horizontal, 14)
+                .padding(.bottom, 10)
+                .invalidatableContent()
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
     }
 
     // MARK: - Bottom Line + Platform Topology + Freshness Footer
@@ -749,7 +883,7 @@ struct TabbedMeridianWidgetEntryView: View {
         VStack(spacing: 0) {
             topHeaderBar
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 2)
 
             HStack(spacing: 12) {
                 StationAccurateMeridianView(
@@ -799,6 +933,8 @@ struct TabbedMeridianWidgetEntryView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .padding(.horizontal, 14)
+            .invalidatableContent()
 
             Spacer(minLength: 3)
 
@@ -815,9 +951,10 @@ struct TabbedMeridianWidgetEntryView: View {
                     .lineLimit(1)
             }
             .frame(height: 13)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
+            .invalidatableContent()
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
     }
 
     // MARK: - Empty / Error Layout (Preserves Interactive Tabs!)
@@ -826,7 +963,7 @@ struct TabbedMeridianWidgetEntryView: View {
         VStack(spacing: 0) {
             topHeaderBar
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 2)
 
             HStack(spacing: 12) {
                 StationAccurateMeridianView(
@@ -863,6 +1000,8 @@ struct TabbedMeridianWidgetEntryView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .padding(.horizontal, 14)
+            .invalidatableContent()
 
             Spacer(minLength: 3)
 
@@ -876,9 +1015,10 @@ struct TabbedMeridianWidgetEntryView: View {
                     .lineLimit(1)
             }
             .frame(height: 13)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
+            .invalidatableContent()
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
     }
 
     // MARK: - Locked Soundly Pro Upsell Layout
